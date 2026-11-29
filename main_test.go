@@ -322,6 +322,9 @@ func TestRealMainChat(t *testing.T) {
 	if !req.Stream || req.Model != "llama3.2" {
 		t.Fatalf("req %+v", req)
 	}
+	if req.Think == nil || *req.Think {
+		t.Fatalf("default think = %v", req.Think)
+	}
 	if len(req.Messages) < 2 || req.Messages[0].Role != ollama.RoleSystem || req.Messages[1].Content != "hello" {
 		t.Fatalf("messages %+v", req.Messages)
 	}
@@ -1485,6 +1488,104 @@ func TestResolveEcho(t *testing.T) {
 	}
 	if !resolveEcho("ON", f, false) {
 		t.Fatal("on should echo on a character device")
+	}
+}
+
+func TestThinkStrip(t *testing.T) {
+	var s thinkStrip
+	if got := s.take("Hello <thi"); got != "Hello " {
+		t.Fatalf("partial open %q", got)
+	}
+	if got := s.take("nk>secret</think>there"); got != "there" {
+		t.Fatalf("closed block %q", got)
+	}
+	if got := s.flush(); got != "" {
+		t.Fatalf("flush %q", got)
+	}
+	if got := s.take("a < b"); got != "a < b" {
+		t.Fatalf("less-than %q", got)
+	}
+}
+
+func TestThinkingStaysOffTheScreen(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"thinking\":\"secret plan\",\"content\":\"\"},\"done\":false}\n")
+		io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"done\":false}\n")
+		io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"content\":\"<think>hidden</think>there\"},\"done\":true}\n")
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-model", "m", "-host", srv.URL, "-theme", "mono", "-idle", "0", "-echo", "off"},
+		strings.NewReader("hi\nquit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q", code, errOut.String())
+	}
+	text := out.String()
+	if strings.Contains(text, "secret") || strings.Contains(text, "hidden") || strings.Contains(text, "<think>") {
+		t.Fatalf("thinking leaked: %q", text)
+	}
+	if !strings.Contains(text, "Hello there\r\n") {
+		t.Fatalf("out %q", text)
+	}
+}
+
+func TestThinkRejectedRetriesWithoutField(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		n := len(bodies)
+		mu.Unlock()
+		if n == 1 {
+			http.Error(w, `"llama3.2:3b" does not support thinking`, http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}\n")
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-model", "llama3.2:3b", "-host", srv.URL, "-theme", "mono", "-idle", "0", "-echo", "off", "-verbose"},
+		strings.NewReader("hi\nquit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "Something went wrong") || strings.Contains(out.String(), "thinking") {
+		t.Fatalf("caller saw the rejection: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "ok\r\n") {
+		t.Fatalf("out %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "think_fallback") {
+		t.Fatalf("log %q", errOut.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("requests %d: %q", len(bodies), bodies)
+	}
+	if !strings.Contains(bodies[0], `"think":false`) {
+		t.Fatalf("first body %s", bodies[0])
+	}
+	if strings.Contains(bodies[1], "think") {
+		t.Fatalf("retry still sent think: %s", bodies[1])
 	}
 }
 

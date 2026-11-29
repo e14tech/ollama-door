@@ -10,5 +10,6 @@
   "logchat": false,
   "verbose": false,
   "echo": "auto",
-  "maxinput": 500
+  "maxinput": 500,
+  "think": false
 }

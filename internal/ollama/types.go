@@ -13,6 +13,8 @@ const (
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Thinking is the model's private reasoning. The door never shows it.
+	Thinking string `json:"thinking,omitempty"`
 }
 
 // ChatRequest is the JSON body of POST /api/chat.
@@ -32,6 +34,11 @@ type ChatRequest struct {
 	// KeepAlive is a duration Ollama understands, such as "5m".
 	// Empty omits the field and leaves the server default.
 	KeepAlive string `json:"keep_alive,omitempty"`
+	// Think asks the model to reason before it answers.
+	// Nil omits the field. A pointer to false is still sent as false,
+	// which is the door's default. Some models reject the field; the
+	// door then retries once with Think left nil.
+	Think *bool `json:"think,omitempty"`
 }
 
 // ChatResponse is one JSON object from POST /api/chat.

@@ -72,6 +72,7 @@ caller  ->  BBS (telnet/ssh)  ->  stdin  ->  ollama-door
 | `-logchat` | off | Also write the chat text. Used only with `-log` or `-verbose` |
 | `-echo` | `auto` | `auto` echoes when `-dropfile` is set. With no drop file, it echoes only when stdin is not a terminal. `on` and `off` force it |
 | `-maxinput` | `500` | Longest line the caller can type. Extra characters beep |
+| `-think` | off | Send Ollama's `think` field. Reasoning is not shown to the caller |
 | `-version` |  | Print the version and exit |
 
 `-theme` and `-width` are for a local test and for a sysop who wants to
@@ -119,6 +120,13 @@ A failed turn does not end the call. The caller sees one plain line and
 the `>` prompt comes back. The Go error is kept for the sysop log
 (`-log`, or `-verbose` while you are debugging). It is not printed on
 the caller's screen.
+
+`-think` sends `"think": true` or `"think": false` on each chat request.
+The default is false. A model that cannot think, such as `llama3.2`,
+may reject that field. The door tries the same request once more
+without it, writes `think_fallback` to the sysop log, and does not show
+the rejection to the caller. Text in the `thinking` field, and any
+`<think>` block in the reply, stays off the screen.
 
 | What happened | What the caller sees |
 | --- | --- |
@@ -238,7 +246,7 @@ standard library, so the result is a static binary you can copy onto a
 BBS host that does not have Go or a matching C library:
 
 ```sh
-CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.3" -o ollama-door .
+CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.4" -o ollama-door .
 ```
 
 `make build` runs that command. `main.version` is what `-version` prints.
@@ -380,7 +388,8 @@ A sample config:
   "logchat": false,
   "verbose": false,
   "echo": "auto",
-  "maxinput": 500
+  "maxinput": 500,
+  "think": false
 }
 ```
 

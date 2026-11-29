@@ -36,8 +36,8 @@ const defaultSystem = "You are a helpful AI assistant on a retro BBS. You are no
 
 // version is printed by -version. Override it at build time:
 //
-//	CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.3" -o ollama-door .
-var version = "1.0.3"
+//	CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.4" -o ollama-door .
+var version = "1.0.4"
 
 // historyLimit is how many messages we send, counting the system message.
 // Older turns are dropped so a long call does not grow the request forever.
@@ -80,6 +80,9 @@ type session struct {
 	echo bool
 	// maxInput is the longest line the editor will keep.
 	maxInput int
+	// think asks Ollama to reason before answering. Off by default.
+	// The reasoning itself is never written to the caller.
+	think bool
 }
 
 func main() {
@@ -115,6 +118,7 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 	verbose := fs.Bool("verbose", false, "send log lines to stderr for local debugging")
 	echoMode := fs.String("echo", "auto", "echo keystrokes: auto (on with -dropfile), on, or off")
 	maxInput := fs.Int("maxinput", lineedit.DefaultMax, "max characters on one typed line")
+	think := fs.Bool("think", false, "ask the model to think before it answers")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -152,7 +156,7 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 		host: *host, model: *model, system: *system, theme: *themeName,
 		width: *width, idle: *idle, timeout: *timeout, maxMin: *maxMin,
 		logPath: *logPath, logChat: *logChat, verbose: *verbose,
-		echo: *echoMode, maxInput: *maxInput,
+		echo: *echoMode, maxInput: *maxInput, think: *think,
 	})
 
 	if opt.model == "" {
@@ -235,6 +239,7 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 		log:      lg,
 		echo:     resolveEcho(opt.echo, in, strings.TrimSpace(*dropPath) != ""),
 		maxInput: opt.maxInput,
+		think:    opt.think,
 	}
 	if err := client.Ping(ctx); errors.Is(err, ollama.ErrUnreachable) {
 		// The caller sees the napping line. The dial error stays in the
@@ -836,6 +841,65 @@ func friendlyAI(err error) string {
 	}
 }
 
+// thinkStrip drops <think> blocks from model text. A block may be split
+// across streamed tokens. Text still inside a block is discarded.
+type thinkStrip struct {
+	hide bool
+	hold string
+}
+
+func (t *thinkStrip) take(s string) string {
+	s = t.hold + s
+	t.hold = ""
+	var b strings.Builder
+	for {
+		if t.hide {
+			i := strings.Index(s, "</think>")
+			if i < 0 {
+				t.hold = tagSuffix(s, "</think>")
+				return b.String()
+			}
+			s = s[i+len("</think>"):]
+			t.hide = false
+			continue
+		}
+		i := strings.Index(s, "<think>")
+		if i < 0 {
+			t.hold = tagSuffix(s, "<think>")
+			b.WriteString(s[:len(s)-len(t.hold)])
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		s = s[i+len("<think>"):]
+		t.hide = true
+	}
+}
+
+// flush returns any held tail that was not a think block.
+func (t *thinkStrip) flush() string {
+	if t.hide {
+		t.hold = ""
+		return ""
+	}
+	s := t.hold
+	t.hold = ""
+	return s
+}
+
+// tagSuffix is the longest suffix of s that is a prefix of tag.
+func tagSuffix(s, tag string) string {
+	max := len(tag) - 1
+	if max > len(s) {
+		max = len(s)
+	}
+	for n := max; n > 0; n-- {
+		if strings.HasPrefix(tag, s[len(s)-n:]) {
+			return s[len(s)-n:]
+		}
+	}
+	return ""
+}
+
 // takeTurn sends one caller line and writes the reply as it arrives.
 // Each chunk is sanitized, then wrapped. A finished line goes out as
 // soon as the next word does not fit. Flush writes whatever is left.
@@ -865,20 +929,43 @@ func (s session) takeTurn(ctx context.Context, out, errOut io.Writer, history []
 
 	lw := wrap.NewLineWriter(out, s.width)
 	var spoken strings.Builder
+	var shown thinkStrip
 	started := time.Now()
-	_, err := s.client.Chat(reqCtx, ollama.ChatRequest{
+	on := s.think
+	req := ollama.ChatRequest{
 		Model:    s.model,
 		Messages: history,
 		Stream:   true,
-	}, func(chunk ollama.ChatResponse) error {
+		Think:    &on,
+	}
+	writeChunk := func(chunk ollama.ChatResponse) error {
 		if stall != nil {
 			stall.Reset(s.timeout)
 		}
-		// Each chunk is a whole piece of text, so Sanitize can run on it alone.
-		text := ascii.Sanitize(chunk.Message.Content)
+		// Thinking stays off the screen. Content can also carry a
+		// <think> block, including one split across tokens.
+		text := ascii.Sanitize(shown.take(chunk.Message.Content))
 		spoken.WriteString(text)
 		return lw.WriteString(text)
-	})
+	}
+	_, err := s.client.Chat(reqCtx, req, writeChunk)
+	// A model that cannot think rejects the field. One retry without
+	// it still answers, and the caller does not see the rejection.
+	if err != nil && spoken.Len() == 0 && ollama.ThinkRejected(err) {
+		if s.log != nil {
+			s.log.event("think_fallback", "model", s.model)
+		}
+		req.Think = nil
+		shown = thinkStrip{}
+		_, err = s.client.Chat(reqCtx, req, writeChunk)
+	}
+	if tail := shown.flush(); tail != "" {
+		text := ascii.Sanitize(tail)
+		spoken.WriteString(text)
+		if werr := lw.WriteString(text); werr != nil && err == nil {
+			err = werr
+		}
+	}
 	// End a half-written line before any apology, so the message
 	// starts on its own row.
 	flushErr := lw.Flush()

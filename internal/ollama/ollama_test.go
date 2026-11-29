@@ -100,6 +100,49 @@ func TestChatLongLine(t *testing.T) {
 	}
 }
 
+func TestThinkFieldJSON(t *testing.T) {
+	off := false
+	on := true
+	cases := []struct {
+		name  string
+		think *bool
+		want  bool
+	}{
+		{name: "omit", think: nil, want: false},
+		{name: "false", think: &off, want: true},
+		{name: "true", think: &on, want: true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := json.Marshal(ChatRequest{Model: "m", Stream: true, Think: tt.think})
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := strings.Contains(string(b), `"think"`)
+			if has != tt.want {
+				t.Fatalf("body %s, think present %v", b, has)
+			}
+			if tt.think != nil && *tt.think && !strings.Contains(string(b), `"think":true`) {
+				t.Fatalf("body %s", b)
+			}
+			if tt.think != nil && !*tt.think && !strings.Contains(string(b), `"think":false`) {
+				t.Fatalf("body %s", b)
+			}
+		})
+	}
+}
+
+func TestThinkRejected(t *testing.T) {
+	err := statusErr(http.StatusBadRequest, "400 Bad Request", `"llama3.2:3b" does not support thinking`)
+	if !ThinkRejected(err) {
+		t.Fatal(err)
+	}
+	missing := statusErr(http.StatusNotFound, "404 Not Found", "model not found")
+	if ThinkRejected(missing) {
+		t.Fatal(missing)
+	}
+}
+
 func TestChatStatusError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model not found", http.StatusNotFound)
