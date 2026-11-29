@@ -25,6 +25,7 @@ type File struct {
 	Verbose  *bool   `json:"verbose"`
 	Echo     *string `json:"echo"`
 	MaxInput *int    `json:"maxinput"`
+	Think    *bool   `json:"think"`
 }
 
 // Load reads a JSON config file. Unknown keys are an error so a typo

@@ -25,6 +25,7 @@ type options struct {
 	verbose  bool
 	echo     string
 	maxInput int
+	think    bool
 }
 
 func defaultOptions() options {
@@ -56,6 +57,7 @@ type flagOptions struct {
 	verbose  bool
 	echo     string
 	maxInput int
+	think    bool
 }
 
 // applyConfig copies keys that the file actually set.
@@ -116,6 +118,9 @@ func applyConfig(o options, file config.File) (options, bool, error) {
 		}
 		o.maxInput = *file.MaxInput
 	}
+	if file.Think != nil {
+		o.think = *file.Think
+	}
 	return o, themeSet, nil
 }
 
@@ -160,6 +165,9 @@ func applyFlags(o options, visited map[string]bool, f flagOptions) options {
 	}
 	if visited["maxinput"] {
 		o.maxInput = f.maxInput
+	}
+	if visited["think"] {
+		o.think = f.think
 	}
 	return o
 }

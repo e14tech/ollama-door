@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 (2026-11-29)
+
+- `-think` and the `"think"` config key send Ollama's `think` field. The default is off. A model that rejects the field is retried once without it, and the caller does not see that error. Thinking text is never shown.
+
 ## 1.0.3 (2026-11-26)
 
 - `-echo auto` echoes whenever `-dropfile` is set. Synchronet Standard I/O on Linux is untranslated and often a pty, so the old "not a terminal" check left echo off and the caller saw no typing. Without a drop file, auto still echoes only when stdin is not a character device.

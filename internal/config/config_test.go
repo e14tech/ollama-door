@@ -31,6 +31,32 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadThink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(path, []byte(`{"think":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Think == nil || *cfg.Think {
+		t.Fatalf("think %+v", cfg.Think)
+	}
+	plain := filepath.Join(dir, "plain.json")
+	if err := os.WriteFile(plain, []byte(`{"model":"m"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Think != nil {
+		t.Fatal("missing think should stay nil")
+	}
+}
+
 func TestLoadUnknownKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.json")

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Sentinel errors for the failures the door explains to a caller.
@@ -48,6 +49,18 @@ func (e *StatusError) Unwrap() error {
 		return ErrModelNotFound
 	}
 	return nil
+}
+
+// ThinkRejected reports whether err is Ollama refusing the think field
+// for a model that cannot think. The door retries that request once
+// with the field left out.
+func ThinkRejected(err error) bool {
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusBadRequest {
+		return false
+	}
+	msg := strings.ToLower(status.Body)
+	return strings.Contains(msg, "think")
 }
 
 func statusErr(code int, status, body string) error {
