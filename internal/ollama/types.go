@@ -1,12 +1,16 @@
 package ollama
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Role values for Message.Role. Ollama expects these exact strings.
 const (
 	RoleSystem    = "system"
 	RoleUser      = "user"
 	RoleAssistant = "assistant"
+	RoleTool      = "tool"
 )
 
 // Message is one turn in a chat, matching Ollama's message object.
@@ -15,6 +19,23 @@ type Message struct {
 	Content string `json:"content"`
 	// Thinking is the model's private reasoning. The door never shows it.
 	Thinking string `json:"thinking,omitempty"`
+	// ToolCalls is set on an assistant message that wants to run tools.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	// ToolName is set on a role:"tool" result.
+	ToolName string `json:"tool_name,omitempty"`
+}
+
+// ToolCall is one function call from the model.
+type ToolCall struct {
+	Function ToolCallFunction `json:"function"`
+}
+
+// ToolCallFunction is the name and arguments of a tool call.
+// Arguments is a JSON object. A JSON string of an object is also accepted
+// when the door parses it.
+type ToolCallFunction struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
 // ChatRequest is the JSON body of POST /api/chat.
@@ -39,6 +60,8 @@ type ChatRequest struct {
 	// which is the door's default. Some models reject the field; the
 	// door then retries once with Think left nil.
 	Think *bool `json:"think,omitempty"`
+	// Tools is the Ollama tools array. Empty omits the field.
+	Tools json.RawMessage `json:"tools,omitempty"`
 }
 
 // ChatResponse is one JSON object from POST /api/chat.

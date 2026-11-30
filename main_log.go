@@ -92,6 +92,11 @@ func (c *callLog) end(reason string) {
 	c.event("end", "reason", reason)
 }
 
+// toolCall records that a tool ran. The tool's output stays out of the log.
+func (c *callLog) toolCall(name string, d time.Duration, ok bool) {
+	c.event("tool", "name", name, "duration_ms", d.Milliseconds(), "ok", ok)
+}
+
 func (c *callLog) aiError(err error) {
 	if c == nil || c.l == nil || err == nil {
 		return

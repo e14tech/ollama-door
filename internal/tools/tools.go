@@ -17,6 +17,9 @@ import (
 type Tool interface {
 	Name() string
 	Description() string
+	// Status is the caller-visible line while the tool runs.
+	// Empty means the door prints a generic line.
+	Status() string
 	// Schema is the JSON Schema for the tool's parameters, the object
 	// Ollama puts under function.parameters.
 	Schema() json.RawMessage
@@ -92,7 +95,8 @@ func (r *Registry) OllamaTools() []OllamaTool {
 type commandTool struct {
 	name        string
 	description string
-	params      map[string]string
+	status      string
+	params      config.Params
 	command     []string
 	timeout     time.Duration
 	schema      json.RawMessage
@@ -107,13 +111,14 @@ func newCommand(def config.Tool) (*commandTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	params := make(map[string]string, len(def.Params))
+	params := make(config.Params, len(def.Params))
 	for k, v := range def.Params {
 		params[k] = v
 	}
 	return &commandTool{
 		name:        def.Name,
 		description: def.Description,
+		status:      def.Status,
 		params:      params,
 		command:     append([]string(nil), def.Command...),
 		timeout:     d,
@@ -123,14 +128,21 @@ func newCommand(def config.Tool) (*commandTool, error) {
 
 func (t *commandTool) Name() string            { return t.name }
 func (t *commandTool) Description() string     { return t.description }
+func (t *commandTool) Status() string          { return t.status }
 func (t *commandTool) Schema() json.RawMessage { return t.schema }
 
-func paramSchema(params map[string]string) (json.RawMessage, error) {
+func paramSchema(params config.Params) (json.RawMessage, error) {
 	props := map[string]schemaProp{}
-	required := make([]string, 0, len(params))
-	for name, desc := range params {
-		props[name] = schemaProp{Type: "string", Description: desc}
-		required = append(required, name)
+	required := make([]string, 0)
+	for name, param := range params {
+		prop := schemaProp{Type: param.Type, Description: param.Description}
+		if len(param.Enum) > 0 {
+			prop.Enum = param.Enum
+		}
+		props[name] = prop
+		if param.Required {
+			required = append(required, name)
+		}
 	}
 	sort.Strings(required)
 	raw, err := json.Marshal(schemaDoc{
@@ -152,5 +164,6 @@ type schemaDoc struct {
 
 type schemaProp struct {
 	Type        string `json:"type"`
-	Description string `json:"description"`
+	Description string `json:"description,omitempty"`
+	Enum        []any  `json:"enum,omitempty"`
 }

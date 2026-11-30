@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
+
+	"github.com/e14tech/ollama-door/internal/config"
 )
 
 const (
@@ -42,8 +45,13 @@ func (f *Failure) Error() string {
 func (f *Failure) Unwrap() error { return f.Err }
 
 // Run substitutes args into the command and executes it directly.
-// The command is not passed through a shell. Each {param} becomes one
-// argv value, or part of one, with no extra quoting.
+// The command is not passed through a shell. Each {param} is replaced
+// literally, with no extra quoting.
+//
+// If an argv element contains a placeholder for an optional param the
+// model left out, that whole element is dropped. A required param that
+// is missing is an error. Example: ["gowx","-json","{location}","{units}"]
+// with units omitted runs as gowx -json 97214.
 //
 // Stdout must be one JSON value. A non-zero exit still returns that
 // JSON when it is valid, so a tool can report {"error":...} and exit 1.
@@ -52,16 +60,13 @@ func (t *commandTool) Run(ctx context.Context, args map[string]any) (json.RawMes
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	values, err := stringArgs(t.params, args)
+	values, present, err := stringArgs(t.params, args)
 	if err != nil {
 		return nil, &Failure{Reason: "bad_args", Err: err}
 	}
-	argv := make([]string, len(t.command))
-	for i, part := range t.command {
-		argv[i], err = substitute(part, values)
-		if err != nil {
-			return nil, &Failure{Reason: "bad_args", Err: err}
-		}
+	argv, err := buildArgv(t.command, values, present)
+	if err != nil {
+		return nil, &Failure{Reason: "bad_args", Err: err}
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, t.timeout)
@@ -140,34 +145,141 @@ func readLimited(r io.Reader, n int) ([]byte, error) {
 	return b, nil
 }
 
-func stringArgs(params map[string]string, in map[string]any) (map[string]string, error) {
+func stringArgs(params config.Params, in map[string]any) (map[string]string, map[string]bool, error) {
 	if in == nil {
 		in = map[string]any{}
 	}
 	out := make(map[string]string, len(params))
-	for name := range params {
+	present := map[string]bool{}
+	for name, param := range params {
 		raw, ok := in[name]
-		if !ok {
-			return nil, fmt.Errorf("missing %s", name)
+		if !ok || raw == nil {
+			if param.Required {
+				return nil, nil, fmt.Errorf("missing %s", name)
+			}
+			continue
 		}
-		s, ok := raw.(string)
-		if !ok {
-			return nil, fmt.Errorf("%s must be a string", name)
-		}
-		if len(s) > MaxArgLen {
-			return nil, fmt.Errorf("%s is longer than %d bytes", name, MaxArgLen)
-		}
-		if strings.ContainsRune(s, 0) || strings.ContainsAny(s, "\r\n") {
-			return nil, fmt.Errorf("%s contains a NUL or newline", name)
+		s, err := formatArg(param, raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
 		out[name] = s
+		present[name] = true
 	}
 	for name := range in {
 		if _, ok := params[name]; !ok {
-			return nil, fmt.Errorf("unknown %s", name)
+			return nil, nil, fmt.Errorf("unknown %s", name)
 		}
 	}
-	return out, nil
+	return out, present, nil
+}
+
+func formatArg(param config.Param, raw any) (string, error) {
+	var s string
+	switch param.Type {
+	case "string":
+		v, ok := raw.(string)
+		if !ok {
+			return "", fmt.Errorf("must be a string")
+		}
+		s = v
+	case "number":
+		v, ok := raw.(float64)
+		if !ok {
+			return "", fmt.Errorf("must be a number")
+		}
+		s = strconv.FormatFloat(v, 'f', -1, 64)
+	case "boolean":
+		v, ok := raw.(bool)
+		if !ok {
+			return "", fmt.Errorf("must be a boolean")
+		}
+		s = strconv.FormatBool(v)
+	default:
+		return "", fmt.Errorf("bad type")
+	}
+	if len(s) > MaxArgLen {
+		return "", fmt.Errorf("longer than %d bytes", MaxArgLen)
+	}
+	if strings.ContainsRune(s, 0) || strings.ContainsAny(s, "\r\n") {
+		return "", fmt.Errorf("contains a NUL or newline")
+	}
+	if err := checkEnum(param, raw); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+func checkEnum(param config.Param, raw any) error {
+	if len(param.Enum) == 0 {
+		return nil
+	}
+	for _, item := range param.Enum {
+		switch param.Type {
+		case "string":
+			if item == raw {
+				return nil
+			}
+		case "boolean":
+			if item == raw {
+				return nil
+			}
+		case "number":
+			want, ok1 := item.(float64)
+			got, ok2 := raw.(float64)
+			if ok1 && ok2 && want == got {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("not one of the allowed values")
+}
+
+// buildArgv copies command, replacing placeholders. An element that
+// names an omitted optional param is left out entirely.
+func buildArgv(command []string, values map[string]string, present map[string]bool) ([]string, error) {
+	argv := make([]string, 0, len(command))
+	for _, part := range command {
+		names, err := placeholderNames(part)
+		if err != nil {
+			return nil, err
+		}
+		skip := false
+		for _, name := range names {
+			if !present[name] {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		s, err := substitute(part, values)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, s)
+	}
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("command is empty")
+	}
+	return argv, nil
+}
+
+func placeholderNames(s string) ([]string, error) {
+	var names []string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		rel := strings.IndexByte(s[i:], '}')
+		if rel < 0 {
+			return nil, fmt.Errorf("unclosed placeholder")
+		}
+		names = append(names, s[i+1:i+rel])
+		i += rel
+	}
+	return names, nil
 }
 
 // substitute replaces each {name} in s. The replacement is literal.

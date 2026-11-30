@@ -145,6 +145,7 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
 	var full strings.Builder
+	var calls []ToolCall
 	var last ChatResponse
 	saw := false
 	for sc.Scan() {
@@ -158,6 +159,9 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 		}
 		saw = true
 		full.WriteString(chunk.Message.Content)
+		if len(chunk.Message.ToolCalls) > 0 {
+			calls = append(calls, chunk.Message.ToolCalls...)
+		}
 		if onChunk != nil {
 			if err := onChunk(chunk); err != nil {
 				return ChatResponse{}, fmt.Errorf("ollama chat: %w", err)
@@ -175,6 +179,9 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 		return ChatResponse{}, fmt.Errorf("ollama chat: %w", ErrBadStream)
 	}
 	last.Message.Content = full.String()
+	if len(calls) > 0 {
+		last.Message.ToolCalls = calls
+	}
 	if last.Message.Role == "" {
 		last.Message.Role = RoleAssistant
 	}

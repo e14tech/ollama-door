@@ -325,6 +325,9 @@ func TestRealMainChat(t *testing.T) {
 	if req.Think == nil || *req.Think {
 		t.Fatalf("default think = %v", req.Think)
 	}
+	if len(req.Tools) != 0 {
+		t.Fatalf("tools field without config: %s", req.Tools)
+	}
 	if len(req.Messages) < 2 || req.Messages[0].Role != ollama.RoleSystem || req.Messages[1].Content != "hello" {
 		t.Fatalf("messages %+v", req.Messages)
 	}
@@ -1606,6 +1609,193 @@ func TestRealMainMaxMinNegative(t *testing.T) {
 	if !strings.Contains(errOut.String(), "-maxmin must be 0 or positive") {
 		t.Fatalf("stderr %q", errOut.String())
 	}
+}
+
+func TestToolRoundTrip(t *testing.T) {
+	t.Setenv("OLLAMA_DOOR_TOOL_HELPER", "1")
+	toolCall := func(name, location string) string {
+		return `{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"` + name + `","arguments":{"location":"` + location + `"}}}]},"done":true}` + "\n"
+	}
+	answer := func(text string) string {
+		return `{"message":{"role":"assistant","content":"` + text + `"},"done":true}` + "\n"
+	}
+	t.Run("custom status", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "ok")
+		bodies := runToolSession(t, "Checking the weather...", []string{
+			toolCall("get_weather", "97214"),
+			answer("Rain."),
+		})
+		if len(bodies.out) == 0 || strings.Contains(bodies.screen, "SECRETJSON") || strings.Contains(bodies.screen, "97214") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.screen, "Checking the weather...\r\n") || !strings.Contains(bodies.screen, "Rain.\r\n") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if strings.Contains(bodies.screen, "Checking...\r\n") {
+			t.Fatalf("generic status also printed: %q", bodies.screen)
+		}
+		if len(bodies.reqs) != 2 {
+			t.Fatalf("requests %d", len(bodies.reqs))
+		}
+		if !strings.Contains(bodies.reqs[0], "data only") || !strings.Contains(bodies.reqs[0], `"tools"`) {
+			t.Fatalf("first request %s", bodies.reqs[0])
+		}
+		if !strings.Contains(bodies.reqs[1], `"role":"tool"`) || !strings.Contains(bodies.reqs[1], `"tool_name":"get_weather"`) || !strings.Contains(bodies.reqs[1], "SECRETJSON") {
+			t.Fatalf("tool result missing: %s", bodies.reqs[1])
+		}
+		if !strings.Contains(bodies.log, "event=tool") || !strings.Contains(bodies.log, "name=get_weather") || !strings.Contains(bodies.log, "ok=true") {
+			t.Fatalf("log %q", bodies.log)
+		}
+		if strings.Contains(bodies.log, "SECRETJSON") {
+			t.Fatalf("log included tool output: %q", bodies.log)
+		}
+	})
+	t.Run("generic status", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "ok")
+		bodies := runToolSession(t, "", []string{
+			toolCall("get_weather", "97214"),
+			answer("Rain."),
+		})
+		if !strings.Contains(bodies.screen, "Checking...\r\n") || strings.Contains(bodies.screen, "SECRETJSON") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+	})
+	t.Run("error json passthrough", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "exitjson")
+		bodies := runToolSession(t, "", []string{
+			toolCall("get_weather", "97214"),
+			answer("Try another city."),
+		})
+		if strings.Contains(bodies.screen, "no data") || strings.Contains(bodies.screen, "SECRETJSON") {
+			t.Fatalf("tool json on screen: %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.screen, "Try another city.\r\n") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.reqs[1], "no data") || !strings.Contains(bodies.reqs[1], `"tool_name":"get_weather"`) {
+			t.Fatalf("model did not get the error json: %s", bodies.reqs[1])
+		}
+	})
+	t.Run("unknown tool", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "ok")
+		bodies := runToolSession(t, "", []string{
+			toolCall("missing", "97214"),
+			answer("Sorry."),
+		})
+		if strings.Contains(bodies.screen, "unknown tool") || strings.Contains(bodies.screen, "SECRETJSON") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.screen, "Sorry.\r\n") || !strings.Contains(bodies.screen, "Checking...\r\n") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.reqs[1], `unknown tool`) || !strings.Contains(bodies.reqs[1], `"tool_name":"missing"`) {
+			t.Fatalf("request %s", bodies.reqs[1])
+		}
+		if !strings.Contains(bodies.log, "ok=false") {
+			t.Fatalf("log %q", bodies.log)
+		}
+	})
+	t.Run("round cap", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "ok")
+		bodies := runToolSession(t, "", []string{
+			toolCall("get_weather", "1"),
+			toolCall("get_weather", "2"),
+			toolCall("get_weather", "3"),
+			answer("Done."),
+		})
+		if strings.Count(bodies.screen, "Checking...\r\n") != 3 {
+			t.Fatalf("status count in %q", bodies.screen)
+		}
+		if !strings.Contains(bodies.screen, "Done.\r\n") || strings.Contains(bodies.screen, "SECRETJSON") {
+			t.Fatalf("screen %q", bodies.screen)
+		}
+		if len(bodies.reqs) != 4 {
+			t.Fatalf("requests %d", len(bodies.reqs))
+		}
+		var fourth map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(bodies.reqs[3]), &fourth); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fourth["tools"]; ok {
+			t.Fatal("fourth request still offered tools")
+		}
+		if !strings.Contains(bodies.reqs[3], "Tools are unavailable") {
+			t.Fatalf("cap note missing: %s", bodies.reqs[3])
+		}
+	})
+}
+
+type toolSession struct {
+	screen string
+	log    string
+	reqs   []string
+	out    string
+}
+
+func runToolSession(t *testing.T, status string, replies []string) toolSession {
+	t.Helper()
+	var mu sync.Mutex
+	var reqs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqs = append(reqs, string(b))
+		n := len(reqs)
+		mu.Unlock()
+		if n > len(replies) {
+			io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"content\":\"extra\"},\"done\":true}\n")
+			return
+		}
+		io.WriteString(w, replies[n-1])
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.json")
+	statusField := ""
+	if status != "" {
+		statusField = `,"status":` + fmt.Sprintf("%q", status)
+	}
+	body := fmt.Sprintf(`{"model":"m","tools":[{"name":"get_weather","description":"weather","params":{"location":"where"},"command":[%q,"-test.run=^TestToolHelperProcess$","--","{location}"],"timeout":"2s"%s}]}`, os.Args[0], statusField)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-config", path, "-host", srv.URL, "-theme", "mono", "-idle", "0", "-echo", "off", "-verbose"},
+		strings.NewReader("hi\nquit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q out %q", code, errOut.String(), out.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return toolSession{screen: out.String(), log: errOut.String(), reqs: append([]string(nil), reqs...), out: out.String()}
+}
+
+func TestToolHelperProcess(t *testing.T) {
+	if os.Getenv("OLLAMA_DOOR_TOOL_HELPER") != "1" {
+		return
+	}
+	args := os.Args
+	for i, a := range args {
+		if a == "--" {
+			args = args[i+1:]
+			break
+		}
+	}
+	_ = args
+	if os.Getenv("HELPER_MODE") == "exitjson" {
+		fmt.Print(`{"error":{"message":"no data"}}`)
+		os.Exit(1)
+	}
+	fmt.Print(`{"temp":"SECRETJSON"}`)
+	os.Exit(0)
 }
 
 func waitFor(t *testing.T, got func() string, sub string) {

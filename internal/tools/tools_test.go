@@ -25,7 +25,7 @@ func TestOllamaToolsSchema(t *testing.T) {
 	reg, err := Build([]config.Tool{{
 		Name:        "get_weather",
 		Description: "Weather for a US ZIP or City, ST",
-		Params:      map[string]string{"location": "ZIP or City, ST"},
+		Params:      config.Params{"location": {Type: "string", Description: "ZIP or City, ST", Required: true}},
 		Command:     []string{"/usr/local/bin/gowx", "-json", "{location}"},
 		Timeout:     "10s",
 	}})
@@ -102,7 +102,7 @@ func TestRun(t *testing.T) {
 			reg, err := Build([]config.Tool{{
 				Name:        "probe",
 				Description: "test tool",
-				Params:      map[string]string{"q": "text"},
+				Params:      config.Params{"q": {Type: "string", Description: "text", Required: true}},
 				Command:     cmd,
 				Timeout:     timeout,
 			}})
@@ -138,6 +138,71 @@ func TestRun(t *testing.T) {
 				t.Fatalf("got %s, want %s", raw, tt.want)
 			}
 		})
+	}
+}
+
+func TestOptionalAndTypedArgs(t *testing.T) {
+	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+	t.Setenv("HELPER_MODE", "args")
+	reg, err := Build([]config.Tool{{
+		Name: "probe",
+		Params: config.Params{
+			"location": {Type: "string", Description: "where", Required: true},
+			"units":    {Type: "string", Description: "F or C", Required: false, Enum: []any{"F", "C"}},
+			"count":    {Type: "number", Description: "n", Required: false},
+			"verbose":  {Type: "boolean", Description: "v", Required: true},
+		},
+		Command: []string{os.Args[0], "-test.run=^TestHelperProcess$", "--", "{location}", "{units}", "{count}", "{verbose}"},
+		Timeout: "2s",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, _ := reg.Get("probe")
+	raw, err := tool.Run(context.Background(), map[string]any{
+		"location": "97214",
+		"verbose":  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var argv []string
+	if err := json.Unmarshal(raw, &argv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(argv, "|") != "97214|true" {
+		t.Fatalf("omitted optional argv %#v", argv)
+	}
+	raw, err = tool.Run(context.Background(), map[string]any{
+		"location": "97214",
+		"units":    "F",
+		"count":    float64(2),
+		"verbose":  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &argv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(argv, "|") != "97214|F|2|false" {
+		t.Fatalf("typed argv %#v", argv)
+	}
+	_, err = tool.Run(context.Background(), map[string]any{
+		"location": "97214",
+		"units":    "K",
+		"verbose":  true,
+	})
+	var fail *Failure
+	if !errors.As(err, &fail) || fail.Reason != "bad_args" {
+		t.Fatalf("enum: %v", err)
+	}
+	_, err = tool.Run(context.Background(), map[string]any{
+		"location": float64(1),
+		"verbose":  true,
+	})
+	if !errors.As(err, &fail) || fail.Reason != "bad_args" {
+		t.Fatalf("type: %v", err)
 	}
 }
 

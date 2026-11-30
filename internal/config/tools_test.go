@@ -8,6 +8,31 @@ import (
 	"time"
 )
 
+func TestParamObject(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.json")
+	body := `{"tools":[{"name":"t","params":{"location":"where","units":{"type":"string","description":"F or C","required":false,"enum":["F","C"]},"n":{"type":"number","description":"count","required":false}},"command":["/bin/echo","{location}","{units}","{n}"]}]}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := cfg.Tools[0].Params["location"]
+	if loc.Type != "string" || !loc.Required || loc.Description != "where" {
+		t.Fatalf("location %+v", loc)
+	}
+	units := cfg.Tools[0].Params["units"]
+	if units.Required || units.Type != "string" || len(units.Enum) != 2 {
+		t.Fatalf("units %+v", units)
+	}
+	n := cfg.Tools[0].Params["n"]
+	if n.Type != "number" || n.Required {
+		t.Fatalf("n %+v", n)
+	}
+}
+
 func TestToolsValidation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -42,6 +67,8 @@ func TestToolsValidation(t *testing.T) {
 		{name: "bad placeholder", body: `{"tools":[{"name":"t","params":{"zip":"z"},"command":["/bin/echo","{Zip}"]}]}`, wantErr: "bad placeholder"},
 		{name: "unclosed", body: "{\"tools\":[{\"name\":\"t\",\"command\":[\"/bin/echo\",\"{zip\"]}]}", wantErr: "unclosed"},
 		{name: "bad param name", body: `{"tools":[{"name":"t","params":{"Zip":"z"},"command":["/bin/true"]}]}`, wantErr: "param"},
+		{name: "bad type", body: `{"tools":[{"name":"t","params":{"n":{"type":"array"}},"command":["/bin/true"]}]}`, wantErr: "type must be"},
+		{name: "bad enum", body: `{"tools":[{"name":"t","params":{"n":{"type":"number","enum":["x"]}},"command":["/bin/true"]}]}`, wantErr: "enum"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
