@@ -145,6 +145,7 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
 	var full strings.Builder
+	var calls []ToolCall
 	var last ChatResponse
 	saw := false
 	for sc.Scan() {
@@ -158,6 +159,9 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 		}
 		saw = true
 		full.WriteString(chunk.Message.Content)
+		if len(chunk.Message.ToolCalls) > 0 {
+			calls = mergeToolCalls(calls, chunk.Message.ToolCalls)
+		}
 		if onChunk != nil {
 			if err := onChunk(chunk); err != nil {
 				return ChatResponse{}, fmt.Errorf("ollama chat: %w", err)
@@ -175,10 +179,74 @@ func readStream(ctx context.Context, body io.Reader, onChunk func(ChatResponse) 
 		return ChatResponse{}, fmt.Errorf("ollama chat: %w", ErrBadStream)
 	}
 	last.Message.Content = full.String()
+	if compact := compactToolCalls(calls); len(compact) > 0 {
+		last.Message.ToolCalls = compact
+	}
 	if last.Message.Role == "" {
 		last.Message.Role = RoleAssistant
 	}
 	return last, nil
+}
+
+// mergeToolCalls stores calls by index. A chunk that repeats a call
+// replaces that slot. The same name and arguments are never stored twice.
+func mergeToolCalls(dst []ToolCall, incoming []ToolCall) []ToolCall {
+	for i, call := range incoming {
+		if call.Function.Index != nil {
+			dst = setToolCall(dst, *call.Function.Index, call)
+			continue
+		}
+		if j := matchToolCall(dst, call); j >= 0 {
+			dst[j] = call
+			continue
+		}
+		if i < len(dst) && dst[i].Function.Name == "" {
+			dst[i] = call
+			continue
+		}
+		dst = append(dst, call)
+	}
+	return dst
+}
+
+func setToolCall(dst []ToolCall, idx int, call ToolCall) []ToolCall {
+	if idx < 0 {
+		idx = len(dst)
+	}
+	for len(dst) <= idx {
+		dst = append(dst, ToolCall{})
+	}
+	dst[idx] = call
+	return dst
+}
+
+func matchToolCall(dst []ToolCall, call ToolCall) int {
+	if call.Function.Name == "" {
+		return -1
+	}
+	for i, have := range dst {
+		if have.Function.Name == call.Function.Name && bytes.Equal(bytes.TrimSpace(have.Function.Arguments), bytes.TrimSpace(call.Function.Arguments)) {
+			return i
+		}
+	}
+	return -1
+}
+
+func compactToolCalls(calls []ToolCall) []ToolCall {
+	var out []ToolCall
+	seen := map[string]bool{}
+	for _, call := range calls {
+		if call.Function.Name == "" {
+			continue
+		}
+		key := call.Function.Name + "\x00" + string(bytes.TrimSpace(call.Function.Arguments))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, call)
+	}
+	return out
 }
 
 func statusError(resp *http.Response) error {

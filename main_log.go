@@ -92,6 +92,16 @@ func (c *callLog) end(reason string) {
 	c.event("end", "reason", reason)
 }
 
+// toolCall records that a tool ran. The tool's output stays out of the log.
+// summary is a short error code or message when ok is false.
+func (c *callLog) toolCall(name string, d time.Duration, ok bool, summary string) {
+	extra := []any{"name", name, "duration_ms", d.Milliseconds(), "ok", ok}
+	if !ok && summary != "" {
+		extra = append(extra, "err", summary)
+	}
+	c.event("tool", extra...)
+}
+
 func (c *callLog) aiError(err error) {
 	if c == nil || c.l == nil || err == nil {
 		return
