@@ -489,29 +489,6 @@ Docs:
 - [Command Lines](http://wiki.synchro.net/config:cmdline) (`%F`, `%w`, and the other specifiers)
 - [DOOR.SYS](http://wiki.synchro.net/ref:door.sys)
 
-## Your next steps
-
-The chat loop, sanitizer, wrapper, Ollama client, themes, drop file
-reader, and idle hangup are in place. A few small exercises are left:
-
-1. **Warning lead time.** `idleWaits` warns one minute before the end,
-   and only when `-idle` is at least 2 minutes. Change it so a 90 second
-   limit warns 30 seconds ahead, and add a row to `TestIdleWaits`.
-2. **Node number.** `DOOR32.SYS` line 11 is the node. Read it in
-   `internal/dropfile` and add `Node 1` to the greeting.
-3. **`/time`.** When the caller types `/time`, print how many minutes
-   are left on the session clock. `HasLimit` false means there is no
-   clock to show.
-
-Run a short conversation when you want to see the whole path:
-
-```sh
-go run . -model llama3.2 -dropfile examples/door32.sys
-```
-
-From the repo root, `gofmt -w .`, `go vet ./...`, `go test ./...`, and
-`CGO_ENABLED=0 go build -o ollama-door .` should all succeed.
-
 ## License
 
 BSD 3-Clause. See [LICENSE](LICENSE).
