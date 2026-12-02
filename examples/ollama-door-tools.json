@@ -1,6 +1,6 @@
 {
   "host": "http://127.0.0.1:11434",
-  "model": "phi4-mini",
+  "model": "gemma4:e4b",
   "theme": "green",
   "width": 80,
   "idle": "5m",
@@ -11,7 +11,7 @@
   "verbose": false,
   "echo": "auto",
   "maxinput": 500,
-  "think": false,
+  "think": true,
   "tools": [
     {
       "name": "get_weather",

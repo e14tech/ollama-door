@@ -7,6 +7,8 @@
 - One caller line can run tools at most three times. The next request tells the model tools are unavailable.
 - A tool that returns `{"error":...}` or exits non-zero is logged as `ok=false` with a short summary. The model still receives the JSON when it is valid.
 - Streamed tool calls are kept by index, so a repeated list does not run twice.
+- `-think` defaults to on. If a model rejects the field, the door retries once without it and stops sending it for the rest of the call.
+- While think is on, the caller sees a plain-ASCII `Thinking` row that clears when the answer or a tool status line starts. Think off does not show it.
 
 ## 1.0.4 (2026-11-29)
 

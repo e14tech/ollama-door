@@ -82,9 +82,11 @@ type session struct {
 	echo bool
 	// maxInput is the longest line the editor will keep.
 	maxInput int
-	// think asks Ollama to reason before answering. Off by default.
-	// The reasoning itself is never written to the caller.
-	think bool
+	// thinks says whether this session sends Ollama's think field.
+	// A rejection turns it off for the rest of the call.
+	thinks *thinkCtrl
+	// thinkTick is the animation clock. Nil means a 500ms ticker.
+	thinkTick <-chan time.Time
 	// tools is nil when the config lists none.
 	tools *tools.Registry
 }
@@ -128,7 +130,7 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 	verbose := fs.Bool("verbose", false, "send log lines to stderr for local debugging")
 	echoMode := fs.String("echo", "auto", "echo keystrokes: auto (on with -dropfile), on, or off")
 	maxInput := fs.Int("maxinput", lineedit.DefaultMax, "max characters on one typed line")
-	think := fs.Bool("think", false, "ask the model to think before it answers")
+	think := fs.Bool("think", true, "ask the model to think before it answers")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -261,7 +263,7 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 		log:      lg,
 		echo:     resolveEcho(opt.echo, in, strings.TrimSpace(*dropPath) != ""),
 		maxInput: opt.maxInput,
-		think:    opt.think,
+		thinks:   newThinkCtrl(opt.think),
 		tools:    reg,
 	}
 	if err := client.Ping(ctx); errors.Is(err, ollama.ErrUnreachable) {
@@ -962,7 +964,6 @@ func (s session) takeTurn(ctx context.Context, out, errOut io.Writer, history []
 	lw := wrap.NewLineWriter(out, s.width)
 	var spoken strings.Builder
 	started := time.Now()
-	sendThink := true
 	spec := s.toolsJSON()
 	rounds := 0
 	var roundText string
@@ -973,15 +974,12 @@ func (s session) takeTurn(ctx context.Context, out, errOut io.Writer, history []
 			Messages: history,
 			Stream:   true,
 		}
-		if sendThink {
-			on := s.think
-			req.Think = &on
-		}
+		s.thinks.apply(&req)
 		if rounds < maxToolRounds && len(spec) > 0 {
 			req.Tools = spec
 		}
 		var resp ollama.ChatResponse
-		resp, roundText, err = s.ask(reqCtx, stall, lw, &spoken, req, &sendThink)
+		resp, roundText, err = s.ask(reqCtx, out, stall, lw, &spoken, req)
 		if err != nil {
 			break
 		}
@@ -1054,8 +1052,16 @@ func (s session) takeTurn(ctx context.Context, out, errOut io.Writer, history []
 }
 
 // ask is one streamed chat request. Visible text is written as it arrives.
-// A model that rejects the think field is retried once without it.
-func (s session) ask(ctx context.Context, stall *time.Timer, lw *wrap.LineWriter, spoken *strings.Builder, req ollama.ChatRequest, sendThink *bool) (ollama.ChatResponse, string, error) {
+// A model that rejects the think field is retried once without it, and
+// the session stops sending think after that.
+func (s session) ask(ctx context.Context, out io.Writer, stall *time.Timer, lw *wrap.LineWriter, spoken *strings.Builder, req ollama.ChatRequest) (ollama.ChatResponse, string, error) {
+	var anim *thinkAnim
+	if s.thinks.on() {
+		ticks, stopTick := s.thinkClock()
+		defer stopTick()
+		anim = startThinkAnim(out, ticks, s.width)
+		defer anim.Stop()
+	}
 	var shown thinkStrip
 	var round strings.Builder
 	write := func(chunk ollama.ChatResponse) error {
@@ -1064,18 +1070,23 @@ func (s session) ask(ctx context.Context, stall *time.Timer, lw *wrap.LineWriter
 		}
 		// Thinking stays off the screen. Tool calls are not written here.
 		text := ascii.Sanitize(shown.take(chunk.Message.Content))
+		if text != "" && anim != nil {
+			anim.Stop()
+			anim = nil
+		}
 		round.WriteString(text)
 		spoken.WriteString(text)
 		return lw.WriteString(text)
 	}
 	resp, err := s.client.Chat(ctx, req, write)
-	if err != nil && round.Len() == 0 && ollama.ThinkRejected(err) {
+	if err != nil && round.Len() == 0 && ollama.ThinkRejected(err) && s.thinks.fallback() {
 		if s.log != nil {
 			s.log.event("think_fallback", "model", s.model)
 		}
 		req.Think = nil
-		if sendThink != nil {
-			*sendThink = false
+		if anim != nil {
+			anim.Stop()
+			anim = nil
 		}
 		shown = thinkStrip{}
 		resp, err = s.client.Chat(ctx, req, write)

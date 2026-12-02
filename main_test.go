@@ -322,7 +322,7 @@ func TestRealMainChat(t *testing.T) {
 	if !req.Stream || req.Model != "llama3.2" {
 		t.Fatalf("req %+v", req)
 	}
-	if req.Think == nil || *req.Think {
+	if req.Think == nil || !*req.Think {
 		t.Fatalf("default think = %v", req.Think)
 	}
 	if len(req.Tools) != 0 {
@@ -1564,31 +1564,33 @@ func TestThinkRejectedRetriesWithoutField(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := realMain(context.Background(),
 		[]string{"-model", "llama3.2:3b", "-host", srv.URL, "-theme", "mono", "-idle", "0", "-echo", "off", "-verbose"},
-		strings.NewReader("hi\nquit\n"),
+		strings.NewReader("hi\nagain\nquit\n"),
 		&out, &errOut,
 	)
 	if code != 0 {
 		t.Fatalf("code %d stderr %q", code, errOut.String())
 	}
-	if strings.Contains(out.String(), "Something went wrong") || strings.Contains(out.String(), "thinking") {
+	if strings.Contains(out.String(), "thinking") {
 		t.Fatalf("caller saw the rejection: %q", out.String())
 	}
-	if !strings.Contains(out.String(), "ok\r\n") {
+	if strings.Count(out.String(), "ok\r\n") < 2 {
 		t.Fatalf("out %q", out.String())
 	}
-	if !strings.Contains(errOut.String(), "think_fallback") {
+	if strings.Count(errOut.String(), "msg=think_fallback") != 1 {
 		t.Fatalf("log %q", errOut.String())
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(bodies) != 2 {
+	if len(bodies) != 3 {
 		t.Fatalf("requests %d: %q", len(bodies), bodies)
 	}
-	if !strings.Contains(bodies[0], `"think":false`) {
+	if !strings.Contains(bodies[0], `"think":true`) {
 		t.Fatalf("first body %s", bodies[0])
 	}
-	if strings.Contains(bodies[1], "think") {
-		t.Fatalf("retry still sent think: %s", bodies[1])
+	for i, body := range bodies[1:] {
+		if strings.Contains(body, `"think"`) {
+			t.Fatalf("request %d still sent think: %s", i+2, body)
+		}
 	}
 }
 

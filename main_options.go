@@ -38,6 +38,7 @@ func defaultOptions() options {
 		timeout:  60 * time.Second,
 		echo:     "auto",
 		maxInput: lineedit.DefaultMax,
+		think:    true,
 	}
 }
 
