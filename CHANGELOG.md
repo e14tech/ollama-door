@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (2026-12-01)
+## 2.0.0 (2026-12-02)
 
 - Tools are defined only in the JSON config. The door runs each command directly, requires JSON on stdout, and sends that JSON back to the model.
 - The caller sees a status line (`status`, or `Checking...`) and the answer. Tool arguments, JSON, and tool messages stay off the screen.
