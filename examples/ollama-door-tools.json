@@ -1,0 +1,25 @@
+{
+  "host": "http://127.0.0.1:11434",
+  "model": "phi4-mini",
+  "theme": "green",
+  "width": 80,
+  "idle": "5m",
+  "timeout": "60s",
+  "maxmin": 30,
+  "log": "ollama-door-%n.log",
+  "logchat": false,
+  "verbose": false,
+  "echo": "auto",
+  "maxinput": 500,
+  "think": false,
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Weather for a US ZIP or City, ST",
+      "params": {"location": "ZIP or City, ST"},
+      "command": ["/usr/local/bin/gowx", "-json", "{location}"],
+      "timeout": "15s",
+      "status": "Checking the weather..."
+    }
+  ]
+}

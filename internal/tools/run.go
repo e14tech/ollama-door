@@ -44,6 +44,20 @@ func (f *Failure) Error() string {
 
 func (f *Failure) Unwrap() error { return f.Err }
 
+// SoftFailure means stdout was valid JSON, but the tool reported an
+// error or exited non-zero. The JSON is still the result for the model.
+// Summary is a short code or message, not the whole stdout.
+type SoftFailure struct {
+	Summary string
+}
+
+func (s *SoftFailure) Error() string {
+	if s == nil || s.Summary == "" {
+		return "tool error"
+	}
+	return s.Summary
+}
+
 // Run substitutes args into the command and executes it directly.
 // The command is not passed through a shell. Each {param} is replaced
 // literally, with no extra quoting.
@@ -116,6 +130,9 @@ func (t *commandTool) Run(ctx context.Context, args map[string]any) (json.RawMes
 
 	body := bytes.TrimSpace(out.b)
 	if json.Valid(body) {
+		if summary := resultProblem(body, waitErr); summary != "" {
+			return json.RawMessage(body), &SoftFailure{Summary: summary}
+		}
 		return json.RawMessage(body), nil
 	}
 	if waitErr != nil {
@@ -130,6 +147,62 @@ type pipeResult struct {
 }
 
 var errTooBig = errors.New("output exceeded limit")
+
+func resultProblem(body []byte, waitErr error) string {
+	var parts []string
+	if waitErr != nil {
+		parts = append(parts, exitSummary(waitErr))
+	}
+	if msg := jsonErrorSummary(body); msg != "" {
+		parts = append(parts, msg)
+	}
+	return strings.Join(parts, ": ")
+}
+
+func exitSummary(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return fmt.Sprintf("exit %d", ee.ExitCode())
+	}
+	return "exit"
+}
+
+func jsonErrorSummary(body []byte) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return ""
+	}
+	raw, ok := top["error"]
+	if !ok || string(bytes.TrimSpace(raw)) == "" || string(bytes.TrimSpace(raw)) == "null" {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return clipOneLine(text)
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		code, _ := obj["code"].(string)
+		msg, _ := obj["message"].(string)
+		switch {
+		case code != "" && msg != "":
+			return clipOneLine(code + ": " + msg)
+		case msg != "":
+			return clipOneLine(msg)
+		case code != "":
+			return clipOneLine(code)
+		}
+	}
+	return clipOneLine(string(raw))
+}
+
+func clipOneLine(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " "))
+	if len(s) > 120 {
+		return s[:120]
+	}
+	return s
+}
 
 // readLimited reads at most n bytes, then drains the rest so the
 // writer is not stuck on a full pipe.

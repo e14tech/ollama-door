@@ -38,8 +38,8 @@ const defaultSystem = "You are a helpful AI assistant on a retro BBS. You are no
 
 // version is printed by -version. Override it at build time:
 //
-//	CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.4" -o ollama-door .
-var version = "1.0.4"
+//	CGO_ENABLED=0 go build -ldflags "-X main.version=2.0.0" -o ollama-door .
+var version = "2.0.0"
 
 // historyLimit is how many messages we send, counting the system message.
 // Older turns are dropped so a long call does not grow the request forever.
@@ -1130,11 +1130,23 @@ func (s session) finishTool(ctx context.Context, out io.Writer, lw *wrap.LineWri
 	}
 	started := time.Now()
 	raw, runErr := s.execTool(ctx, call)
-	if s.log != nil {
-		s.log.toolCall(name, time.Since(started), runErr == nil)
-	}
-	if runErr != nil {
+	ok, summary := true, ""
+	var soft *tools.SoftFailure
+	if errors.As(runErr, &soft) {
+		ok = false
+		summary = soft.Summary
+		runErr = nil
+	} else if runErr != nil {
+		ok = false
+		summary = runErr.Error()
+		var fail *tools.Failure
+		if errors.As(runErr, &fail) && fail.Reason != "" {
+			summary = fail.Reason
+		}
 		raw = toolErrorJSON(runErr)
+	}
+	if s.log != nil {
+		s.log.toolCall(name, time.Since(started), ok, summary)
 	}
 	return string(raw), nil
 }

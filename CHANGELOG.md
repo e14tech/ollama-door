@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 (2026-12-01)
+
+- Tools are defined only in the JSON config. The door runs each command directly, requires JSON on stdout, and sends that JSON back to the model.
+- The caller sees a status line (`status`, or `Checking...`) and the answer. Tool arguments, JSON, and tool messages stay off the screen.
+- One caller line can run tools at most three times. The next request tells the model tools are unavailable.
+- A tool that returns `{"error":...}` or exits non-zero is logged as `ok=false` with a short summary. The model still receives the JSON when it is valid.
+- Streamed tool calls are kept by index, so a repeated list does not run twice.
+
 ## 1.0.4 (2026-11-29)
 
 - `-think` and the `"think"` config key send Ollama's `think` field. The default is off. A model that rejects the field is retried once without it, and the caller does not see that error. Thinking text is never shown.

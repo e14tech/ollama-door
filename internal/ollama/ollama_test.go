@@ -91,6 +91,28 @@ func TestChatStreamKeepsToolCalls(t *testing.T) {
 	}
 }
 
+func TestChatStreamReplacesRepeatedToolCalls(t *testing.T) {
+	one := `{"message":{"role":"assistant","tool_calls":[{"function":{"index":0,"name":"get_weather","arguments":{"location":"97214"}}},{"function":{"index":1,"name":"other","arguments":{"q":"x"}}}]},"done":false}` + "\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, one)
+		io.WriteString(w, one)
+		io.WriteString(w, "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n")
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	c.HTTP = srv.Client()
+	resp, err := c.Chat(context.Background(), ChatRequest{Model: "m", Stream: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("calls %d: %+v", len(resp.Message.ToolCalls), resp.Message.ToolCalls)
+	}
+	if resp.Message.ToolCalls[0].Function.Name != "get_weather" || resp.Message.ToolCalls[1].Function.Name != "other" {
+		t.Fatalf("calls %+v", resp.Message.ToolCalls)
+	}
+}
+
 func TestChatLongLine(t *testing.T) {
 	big := strings.Repeat("x", 80*1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

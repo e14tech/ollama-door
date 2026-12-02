@@ -73,6 +73,7 @@ func TestRun(t *testing.T) {
 		arg     string
 		want    string
 		reason  string
+		soft    string
 		cmd     []string
 		literal bool
 	}{
@@ -80,7 +81,7 @@ func TestRun(t *testing.T) {
 		{name: "invalid json", mode: "badjson", arg: "x", reason: "bad_json"},
 		{name: "timeout", mode: "sleep", timeout: "500ms", arg: "x", reason: "timeout"},
 		{name: "output too big", mode: "big", arg: "x", reason: "output_limit"},
-		{name: "exit json", mode: "exitjson", arg: "x", want: `{"error":{"message":"no data"}}`},
+		{name: "exit json", mode: "exitjson", arg: "x", want: `{"error":{"message":"no data"}}`, soft: "exit 1: no data"},
 		{name: "missing binary", arg: "x", reason: "start", cmd: []string{"/no/such/ollama-door-tool"}},
 		{name: "shell metacharacters", mode: "args", arg: "; rm -rf / $(id) && echo hi", literal: true},
 		{name: "newline rejected", mode: "ok", arg: "a\nb", reason: "bad_args"},
@@ -121,7 +122,12 @@ func TestRun(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
+			if tt.soft != "" {
+				var soft *SoftFailure
+				if !errors.As(err, &soft) || soft.Summary != tt.soft {
+					t.Fatalf("err %v, want soft %q", err, tt.soft)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if tt.literal {

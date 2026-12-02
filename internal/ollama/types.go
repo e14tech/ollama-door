@@ -32,8 +32,10 @@ type ToolCall struct {
 
 // ToolCallFunction is the name and arguments of a tool call.
 // Arguments is a JSON object. A JSON string of an object is also accepted
-// when the door parses it.
+// when the door parses it. Index is the stream slot. A later chunk with
+// the same index replaces the earlier call instead of adding another.
 type ToolCallFunction struct {
+	Index     *int            `json:"index,omitempty"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }

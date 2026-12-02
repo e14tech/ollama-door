@@ -1675,6 +1675,23 @@ func TestToolRoundTrip(t *testing.T) {
 		if !strings.Contains(bodies.reqs[1], "no data") || !strings.Contains(bodies.reqs[1], `"tool_name":"get_weather"`) {
 			t.Fatalf("model did not get the error json: %s", bodies.reqs[1])
 		}
+		if !strings.Contains(bodies.log, "ok=false") || !strings.Contains(bodies.log, "exit 1: no data") {
+			t.Fatalf("log %q", bodies.log)
+		}
+	})
+	t.Run("repeated tool list runs once", func(t *testing.T) {
+		t.Setenv("HELPER_MODE", "ok")
+		chunk := `{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"index":0,"name":"get_weather","arguments":{"location":"97214"}}}]},"done":false}` + "\n"
+		bodies := runToolSession(t, "", []string{
+			chunk + chunk + `{"message":{"role":"assistant","content":""},"done":true}` + "\n",
+			answer("Rain."),
+		})
+		if strings.Count(bodies.screen, "Checking...\r\n") != 1 {
+			t.Fatalf("ran more than once: %q", bodies.screen)
+		}
+		if len(bodies.reqs) < 2 || strings.Count(bodies.reqs[1], `"role":"tool"`) != 1 {
+			t.Fatalf("requests %#v", bodies.reqs)
+		}
 	})
 	t.Run("unknown tool", func(t *testing.T) {
 		t.Setenv("HELPER_MODE", "ok")
