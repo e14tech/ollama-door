@@ -113,6 +113,50 @@ func TestChatStreamReplacesRepeatedToolCalls(t *testing.T) {
 	}
 }
 
+func TestChatStreamGemmaToolShape(t *testing.T) {
+	// Shortened from a real gemma4:e4b stream with think:true.
+	// Thinking arrives as message.thinking, then one tool_calls object
+	// with an id and function.index, then a done line with neither.
+	lines := []string{
+		`{"message":{"role":"assistant","content":"","thinking":"The"},"done":false}`,
+		`{"message":{"role":"assistant","content":"","thinking":" user"},"done":false}`,
+		`{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_w2h6lwy3","function":{"index":0,"name":"get_weather","arguments":{"location":"50583"}}}]},"done":false}`,
+		`{"message":{"role":"assistant","content":""},"done":true}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, line := range lines {
+			io.WriteString(w, line+"\n")
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	c.HTTP = srv.Client()
+	var seenThink string
+	resp, err := c.Chat(context.Background(), ChatRequest{Model: "m", Stream: true}, func(ch ChatResponse) error {
+		seenThink += ch.Message.Thinking
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message.Content != "" {
+		t.Fatalf("thinking leaked into content %q", resp.Message.Content)
+	}
+	if seenThink != "The user" {
+		t.Fatalf("thinking chunks %q", seenThink)
+	}
+	if len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("calls %+v", resp.Message.ToolCalls)
+	}
+	call := resp.Message.ToolCalls[0]
+	if call.ID != "call_w2h6lwy3" || call.Function.Name != "get_weather" {
+		t.Fatalf("call %+v", call)
+	}
+	if !strings.Contains(string(call.Function.Arguments), `"location":"50583"`) && !strings.Contains(string(call.Function.Arguments), `"location": "50583"`) {
+		t.Fatalf("args %s", call.Function.Arguments)
+	}
+}
+
 func TestChatLongLine(t *testing.T) {
 	big := strings.Repeat("x", 80*1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

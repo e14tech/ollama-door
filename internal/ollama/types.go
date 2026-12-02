@@ -26,7 +26,10 @@ type Message struct {
 }
 
 // ToolCall is one function call from the model.
+// ID is the id Ollama sends (for example call_abc). It is kept so the
+// follow-up message matches the call the model just made.
 type ToolCall struct {
+	ID       string           `json:"id,omitempty"`
 	Function ToolCallFunction `json:"function"`
 }
 
