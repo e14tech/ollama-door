@@ -27,6 +27,7 @@ import (
 	"github.com/e14tech/ollama-door/internal/dropfile"
 	"github.com/e14tech/ollama-door/internal/lineedit"
 	"github.com/e14tech/ollama-door/internal/ollama"
+	"github.com/e14tech/ollama-door/internal/term"
 	"github.com/e14tech/ollama-door/internal/theme"
 	"github.com/e14tech/ollama-door/internal/tools"
 	"github.com/e14tech/ollama-door/internal/wrap"
@@ -89,6 +90,17 @@ type session struct {
 	thinkTick <-chan time.Time
 	// tools is nil when the config lists none.
 	tools *tools.Registry
+	// bbs is true when the BBS started the door with -dropfile.
+	// Local debug runs skip the CPR probe.
+	bbs bool
+	// widthLocked is true when -width was typed. A detected size does
+	// not replace an explicit flag.
+	widthLocked bool
+	// ansi is true after a successful CPR probe. The line editor then
+	// uses cursor motion. Plain mode never writes escape bytes of its own.
+	ansi bool
+	// probeTimeout is how long to wait for CPR. Zero means 500ms.
+	probeTimeout time.Duration
 }
 
 // maxToolRounds is how many times one caller line may run tools.
@@ -250,21 +262,23 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 		prompt = withTools(prompt)
 	}
 	s := session{
-		client:   client,
-		model:    opt.model,
-		system:   prompt,
-		width:    opt.width,
-		theme:    th,
-		alias:    alias,
-		minutes:  minutes,
-		deadline: sessionDeadline(minutes, limited),
-		idle:     opt.idle,
-		timeout:  opt.timeout,
-		log:      lg,
-		echo:     resolveEcho(opt.echo, in, strings.TrimSpace(*dropPath) != ""),
-		maxInput: opt.maxInput,
-		thinks:   newThinkCtrl(opt.think),
-		tools:    reg,
+		client:      client,
+		model:       opt.model,
+		system:      prompt,
+		width:       opt.width,
+		theme:       th,
+		alias:       alias,
+		minutes:     minutes,
+		deadline:    sessionDeadline(minutes, limited),
+		idle:        opt.idle,
+		timeout:     opt.timeout,
+		log:         lg,
+		echo:        resolveEcho(opt.echo, in, strings.TrimSpace(*dropPath) != ""),
+		maxInput:    opt.maxInput,
+		thinks:      newThinkCtrl(opt.think),
+		tools:       reg,
+		bbs:         strings.TrimSpace(*dropPath) != "",
+		widthLocked: visited["width"],
 	}
 	if err := client.Ping(ctx); errors.Is(err, ollama.ErrUnreachable) {
 		// The caller sees the napping line. The dial error stays in the
@@ -405,9 +419,6 @@ func run(ctx context.Context, in io.Reader, out, errOut io.Writer, s session) er
 			s.log.end(reason)
 		}
 	}()
-	if s.log != nil {
-		s.log.event("start", "model", s.model, "theme", s.theme.Name, "width", s.width)
-	}
 	timeUp := func(atPrompt bool) error {
 		reason = "timeup"
 		return hangOrErr(writeTimeUp(out, atPrompt, s.width))
@@ -422,6 +433,33 @@ func run(ctx context.Context, in io.Reader, out, errOut io.Writer, s session) er
 	defer hangCancel()
 	ew := newErrWriter(out, hangCancel)
 	out = ew
+
+	// BBS callers on a green (ANSI) theme get one CPR probe before the
+	// screen is cleared. A plain drop file, an explicit mono theme, and
+	// a local run with no -dropfile skip the probe so those sessions
+	// never send an escape byte.
+	if s.bbs && s.theme.Name == "green" {
+		inPump := term.NewInput(in)
+		in = inPump
+		timeout := s.probeTimeout
+		if timeout <= 0 {
+			timeout = term.DefaultTimeout
+		}
+		size := term.Probe(inPump, out, timeout)
+		if size.Mode == term.ANSI {
+			s.ansi = true
+			if !s.widthLocked && size.Cols > 0 {
+				s.width = size.Cols
+			}
+		}
+	}
+	if s.log != nil {
+		mode := "plain"
+		if s.ansi {
+			mode = "ansi"
+		}
+		s.log.event("start", "model", s.model, "theme", s.theme.Name, "width", s.width, "term", mode)
+	}
 
 	if _, err := io.WriteString(out, s.theme.Start); err != nil {
 		return nil
@@ -458,7 +496,7 @@ func run(ctx context.Context, in io.Reader, out, errOut io.Writer, s session) er
 	// Start the reader after the prompt so a pipe full of input is
 	// echoed under "> ", not in front of the banner. It still runs
 	// during takeTurn, so stdin closing cancels a reply in progress.
-	lines := readLines(hangCtx, hangCancel, in, out, s.echo, s.maxInput)
+	lines := readLines(hangCtx, hangCancel, in, out, s.echo, s.maxInput, s.width, s.ansi)
 	// Idle timers are replaced after every line. Session warnings are
 	// armed once, from the start of the call, and stay in this select.
 	// Neither set is read while takeTurn is streaming.
@@ -633,12 +671,18 @@ type lineEvent struct {
 //
 // cancel may run more than once. run also cancels on the way out, which
 // wakes a goroutine stuck on the send in case 2.
-func readLines(ctx context.Context, cancel context.CancelFunc, r io.Reader, out io.Writer, echo bool, maxInput int) <-chan lineEvent {
+func readLines(ctx context.Context, cancel context.CancelFunc, r io.Reader, out io.Writer, echo bool, maxInput, width int, ansi bool) <-chan lineEvent {
 	ch := make(chan lineEvent)
 	go func() {
 		defer close(ch)
 		defer cancel()
-		ed := lineedit.New(r, out, lineedit.Options{Echo: echo, Max: maxInput})
+		ed := lineedit.New(r, out, lineedit.Options{
+			Echo:   echo,
+			Max:    maxInput,
+			Width:  width,
+			ANSI:   ansi,
+			Prompt: "> ",
+		})
 		for {
 			line, err := ed.Next()
 			if err == nil || line != "" {

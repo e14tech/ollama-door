@@ -153,6 +153,12 @@ func TestExactWidthLeavesLastColumnEmpty(t *testing.T) {
 	}
 }
 
+func TestColumnsLeavesLastCellEmpty(t *testing.T) {
+	if Columns(80) != 79 || Columns(40) != 39 || Columns(1) != 1 {
+		t.Fatalf("Columns 80=%d 40=%d 1=%d", Columns(80), Columns(40), Columns(1))
+	}
+}
+
 func assertShorterThanScreen(t *testing.T, got string, width int) {
 	t.Helper()
 	if got == "" {

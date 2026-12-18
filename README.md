@@ -5,7 +5,9 @@ A BBS door that chats with a local [Ollama](https://ollama.com) server.
 The caller types a line. The door sends the conversation to Ollama and
 writes the reply as plain ASCII, wrapped to one column short of the
 screen width. Every line
-the caller sees ends with CRLF (`\r\n`).
+the caller sees ends with CRLF (`\r\n`). A BBS caller on the green
+theme is asked once for the screen size. A terminal that answers is
+treated as ANSI. A terminal that stays quiet is treated as plain ASCII.
 
 A BBS launches the door with `-dropfile`, pointing at the `DOOR32.SYS`
 or `DOOR.SYS` it just wrote. That file is the normal way to learn who
@@ -31,14 +33,23 @@ Callers on DOS, Apple II, and Commodore 64 terminals need plain bytes:
 - **7-bit ASCII only.** Smart quotes and dashes become ASCII punctuation.
   Accented letters become the base letter. Emoji and other non-ASCII
   characters are dropped. See `internal/ascii`.
-- **Word wrap at 40 or 80 columns.** Apple II and C64 screens are 40
-  columns; a typical DOS terminal is 80. Rows stop one column early
-  (39 or 79). A line that fills the last column makes SyncTERM autowrap,
-  and the following CRLF then looks like a blank line. A word longer
-  than the row is cut so it cannot run off the screen. Every line ends
-  with CRLF (`\r\n`). See `internal/wrap`.
+- **Word wrap at the active width.** Apple II and C64 screens are 40
+  columns; a typical DOS terminal is 80. The door wraps both AI replies
+  and echoed typing, and it writes the CRLF itself. Rows stop one
+  column early (39 or 79 on those screens). A line that fills the last
+  column makes SyncTERM autowrap, and the following CRLF then looks
+  like a blank line. A word longer than the row is cut so it cannot
+  run off the screen. See `internal/wrap`.
+- **ANSI or plain ASCII.** In BBS mode, a green-theme session sends
+  one Cursor Position Report before the chat loop. Save cursor, jump
+  to the bottom-right corner, ask for the cursor position, restore.
+  A reply of the form `ESC[rows;colsR` with at least 20 columns turns
+  on ANSI mode. Silence for about 500 ms falls back to plain ASCII.
+  See `internal/term`. PETSCII and up/down arrow history are later
+  phases.
 - **Two themes, no boxes.** `mono` sends no ANSI at all. `green` is a
-  blank bright-green-on-black screen and a cursor. See `internal/theme`.
+  blank bright-green-on-black screen and a cursor. In ANSI mode the
+  line editor may also send cursor-motion codes. See `internal/theme`.
 - **Chat is HTTP to a local Ollama.** `POST /api/chat`, streaming
   (newline-delimited JSON). See `internal/ollama`.
 - **The drop file is the caller's ID card.** Alias, ANSI, and minutes
@@ -60,7 +71,7 @@ caller  ->  BBS (telnet/ssh)  ->  stdin  ->  ollama-door
 | `-model` | (required) | Model name, for example `llama3.2` |
 | `-dropfile` | none | Path to `DOOR32.SYS` or `DOOR.SYS`. This is how a BBS starts the door |
 | `-host` | `http://localhost:11434` | Ollama base URL |
-| `-width` | `80` | Optional column override. Classic terminals use 40 or 80 |
+| `-width` | `80` | Explicit column override. Classic terminals use 40 or 80. Wins over a detected CPR size |
 | `-theme` | from the drop file, else `mono` | Optional override: `mono` or `green` |
 | `-idle` | `5m` | Hang up if the caller types nothing for this long. `0` turns it off |
 | `-timeout` | `60s` | Cancel a reply that sits with no new text for this long. `0` turns it off |
@@ -80,6 +91,19 @@ force a setting. When `-theme` is left off, an ANSI caller (drop file
 emulation, or `GR` in `DOOR.SYS`) gets `green`, and an ASCII caller gets
 `mono`. With no drop file the door uses `mono` and 80 columns, and says
 so on stderr.
+
+Width is chosen in this order:
+
+1. An explicit `-width` flag.
+2. The column count from a successful CPR probe, when the session is
+   in ANSI mode.
+3. The config file `"width"` field.
+4. 80.
+
+A local run with no `-dropfile` skips the probe. A BBS caller whose
+theme is `mono` also skips it, so a dumb terminal never sees the
+escape bytes of the query. After a timeout the editor stays in plain
+ASCII even if the drop file had marked the caller as ANSI.
 
 The drop file's minutes field is the session clock. `HasLimit` is set
 only when that line is present, so `0` means the caller is already out
@@ -159,7 +183,8 @@ appears.
 The screen stays plain. There is no box and no border. `green` clears
 the display, homes the cursor, and leaves the `>` prompt on a black
 screen. `mono` never sends an escape byte, so a dumb terminal or an
-Apple II is safe.
+Apple II is safe. A green BBS session may send the CPR probe and, in
+ANSI mode, cursor-motion codes while the caller edits a line.
 
 The chat keeps the system message and the last turns, about 20 messages
 in all, so a long call does not grow the request without limit.
@@ -213,7 +238,7 @@ and stdout, so it does not take that handle.
 | 10 | Full name, used when line 36 is missing or blank |
 | 19 | Minutes left |
 | 20 | Graphics: `GR` is ANSI, `NG` and `7E` are not |
-| 21 | Page length in rows. Not used. Width stays on `-width` |
+| 21 | Page length in rows. Not used. Width comes from CPR, `-width`, or config |
 | 36 | Alias |
 
 A short file is fine. Missing lines stay empty or zero.
@@ -227,7 +252,9 @@ and the Synchronet [DOOR.SYS](http://wiki.synchro.net/ref:door.sys) page.
 ```
 main.go                  flags, the drop file, and the stdin loop
 internal/ascii/          Sanitize(string) string
-internal/wrap/           Wrap and LineWriter (CRLF, one column short of 40 or 80)
+internal/wrap/           Wrap and LineWriter (CRLF, one column short of the screen)
+internal/term/           CPR probe, ANSI vs plain ASCII, leftover stdin bytes
+internal/lineedit/       echo, wrap, ANSI arrows, plain ASCII backspace
 internal/ollama/         Client, Chat, and the /api/chat JSON types
 internal/theme/          mono and green
 internal/dropfile/       DOOR32.SYS and DOOR.SYS
@@ -423,6 +450,14 @@ Backspace and DEL erase one character, Ctrl-U clears the line, and
 Ctrl-C or Ctrl-D on an empty line quits. `-maxinput` (default 500) stops
 a huge paste; extra characters beep.
 
+Echoed typing wraps at the same column limit as a reply. In ANSI mode,
+backspace can cross that wrap: the door sends cursor-up, moves to the
+right column, and erases the deleted character. Left and right arrows
+move inside the current line, including across a wrap, and typing in
+the middle of the line redraws the rest. Up and down arrows are ignored
+for now. Plain ASCII mode never writes an escape byte. Backspace is
+still `\b \b`, and arrow keys are dropped.
+
 Put `examples/ollama-door.json` next to the binary and edit the model
 name. The command line in the table is enough: `%f` is the drop file
 Synchronet just wrote. On Linux that name is often lowercase
@@ -471,8 +506,10 @@ A bad flag, a bad config file, or a log file that cannot be opened
 still prints on stderr before the screen starts. After the banner, a
 failed reply does not add a raw Go error under the caller's text.
 
-`%w` is the client's terminal width. Leave `-theme` off so the drop
-file picks `green` or `mono`.
+`%w` is the client's terminal width. Pass `-width %w` when you want
+that value to beat a CPR detection. Leave `-theme` off so the drop
+file picks `green` or `mono`. A green BBS session still probes CPR
+and, unless `-width` was typed, uses the detected column count.
 
 Ollama has to be reachable from the BBS host. On the same Gentoo
 machine the default `-host` is enough.
