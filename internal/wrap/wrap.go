@@ -53,14 +53,19 @@ func NewLineWriter(out io.Writer, width int) *LineWriter {
 	return &LineWriter{out: out, width: columns(width)}
 }
 
-// columns is how many characters one row may hold.
+// Columns is how many characters one row may hold.
 // Leave the last screen column empty so the terminal does not autowrap
 // before our CRLF. A one-column screen has nothing to spare.
-func columns(width int) int {
+func Columns(width int) int {
 	if width <= 1 {
 		return 1
 	}
 	return width - 1
+}
+
+// columns is the unexported name used inside this package.
+func columns(width int) int {
+	return Columns(width)
 }
 
 // WriteString adds the next piece of text.

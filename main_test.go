@@ -220,10 +220,13 @@ func TestRealMainGreenFromDropfile(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, errOut.String())
 	}
 	text := out.String()
-	if !strings.HasPrefix(text, theme.Green.Start) || !strings.HasSuffix(text, theme.Green.End) {
+	if !strings.Contains(text, theme.Green.Start) || !strings.HasSuffix(text, theme.Green.End) {
 		t.Fatalf("theme bytes missing: %q", text)
 	}
-	wantEsc := strings.Count(theme.Green.Start, "\x1b") + strings.Count(theme.Green.End, "\x1b")
+	if !strings.HasPrefix(text, "\x1b7") {
+		t.Fatalf("BBS green session did not probe CPR: %q", text)
+	}
+	wantEsc := strings.Count(theme.Green.Start, "\x1b") + strings.Count(theme.Green.End, "\x1b") + strings.Count("\x1b7\x1b[999;999H\x1b[6n\x1b8", "\x1b")
 	if got := strings.Count(text, "\x1b"); got != wantEsc {
 		t.Fatalf("escape count %d, want %d", got, wantEsc)
 	}
@@ -1815,6 +1818,70 @@ func TestToolHelperProcess(t *testing.T) {
 	}
 	fmt.Print(`{"temp":"SECRETJSON"}`)
 	os.Exit(0)
+}
+
+func TestRealMainCPRSetsWidth(t *testing.T) {
+	var out, errOut bytes.Buffer
+	in := "\x1b[25;40Rquit\n"
+	code := realMain(context.Background(),
+		[]string{"-model", "m", "-dropfile", "examples/door32.sys", "-idle", "0", "-verbose"},
+		strings.NewReader(in),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "width=40") || !strings.Contains(errOut.String(), "term=ansi") {
+		t.Fatalf("stderr %q", errOut.String())
+	}
+	if !strings.Contains(out.String(), "Goodbye.\r\n") {
+		t.Fatalf("out %q", out.String())
+	}
+}
+
+func TestRealMainCPRTimeoutKeepsConfigWidth(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-model", "m", "-dropfile", "examples/door32.sys", "-idle", "0", "-verbose", "-width", "80"},
+		strings.NewReader("quit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "width=80") || !strings.Contains(errOut.String(), "term=plain") {
+		t.Fatalf("stderr %q", errOut.String())
+	}
+}
+
+func TestRealMainWidthFlagBeatsCPR(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-model", "m", "-dropfile", "examples/door32.sys", "-idle", "0", "-verbose", "-width", "80"},
+		strings.NewReader("\x1b[25;40Rquit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatalf("code %d stderr %q", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "width=80") || !strings.Contains(errOut.String(), "term=ansi") {
+		t.Fatalf("stderr %q", errOut.String())
+	}
+}
+
+func TestRealMainMonoDropfileSkipsProbe(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := realMain(context.Background(),
+		[]string{"-model", "m", "-dropfile", "examples/door32.sys", "-theme", "mono", "-idle", "0"},
+		strings.NewReader("quit\n"),
+		&out, &errOut,
+	)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	if strings.Contains(out.String(), "\x1b") {
+		t.Fatalf("mono BBS session sent ANSI: %q", out.String())
+	}
 }
 
 func waitFor(t *testing.T, got func() string, sub string) {

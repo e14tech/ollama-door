@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- BBS sessions on the green theme probe the terminal once with an ANSI Cursor Position Report before the chat loop. A reply with at least 20 columns turns on ANSI mode and uses that width. No reply within about 500 ms falls back to plain ASCII and the configured width.
+- Width precedence is an explicit `-width` flag, then a detected CPR size in ANSI mode, then the config `"width"` field, then 80.
+- The door wraps echoed input itself and ends each full row with CRLF, using the same one-column-short rule as AI replies, so a terminal autowrap plus CRLF cannot insert a blank line.
+- ANSI mode backspaces across a wrapped row with cursor-up and a column move. Left and right arrows edit the current line. Up and down arrows stay ignored. Plain ASCII mode never writes an escape byte of its own and keeps `\b \b` backspace.
+
 ## 2.0.0 (2026-12-02)
 
 - Tools are defined only in the JSON config. The door runs each command directly, requires JSON on stdout, and sends that JSON back to the model.

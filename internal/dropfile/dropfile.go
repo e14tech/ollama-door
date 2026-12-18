@@ -132,7 +132,7 @@ func parseDoor32(lines []string) Info {
 //	10  full name. Synchronet may put the alias here when "Use Real Name" is off.
 //	19  minutes remaining this call
 //	20  graphics mode: GR, NG, or 7E
-//	21  page length in rows. This door does not use it. Column width is the -width flag.
+//	21  page length in rows. This door does not use it. Column width comes from a CPR probe, -width, or the config file.
 //	36  alias / handle
 //
 // Line 20 is the graphics mode. GR means the caller can do ANSI.
