@@ -78,7 +78,7 @@ func (t *commandTool) Run(ctx context.Context, args map[string]any) (json.RawMes
 	if err != nil {
 		return nil, &Failure{Reason: "bad_args", Err: err}
 	}
-	argv, err := buildArgv(t.command, values, present)
+	argv, err := buildArgv(t.command, values, present, t.caller)
 	if err != nil {
 		return nil, &Failure{Reason: "bad_args", Err: err}
 	}
@@ -310,15 +310,40 @@ func checkEnum(param config.Param, raw any) error {
 
 // buildArgv copies command, replacing placeholders. An element that
 // names an omitted optional param is left out entirely.
-func buildArgv(command []string, values map[string]string, present map[string]bool) ([]string, error) {
+// Door placeholders are filled from caller. If one is used and that
+// value is unavailable, the call fails instead of running with "0" or "".
+func buildArgv(command []string, values map[string]string, present map[string]bool, caller config.Caller) ([]string, error) {
+	filled := make(map[string]string, len(values)+3)
+	for name, value := range values {
+		filled[name] = value
+	}
 	argv := make([]string, 0, len(command))
 	for _, part := range command {
 		names, err := placeholderNames(part)
 		if err != nil {
 			return nil, err
 		}
+		for _, name := range names {
+			if !config.IsDoorPlaceholder(name) {
+				continue
+			}
+			value, ok := caller.Value(name)
+			if !ok {
+				return nil, fmt.Errorf("missing {%s}", name)
+			}
+			if len(value) > MaxArgLen {
+				return nil, fmt.Errorf("{%s} longer than %d bytes", name, MaxArgLen)
+			}
+			if strings.ContainsRune(value, 0) || strings.ContainsAny(value, "\r\n") {
+				return nil, fmt.Errorf("{%s} contains a NUL or newline", name)
+			}
+			filled[name] = value
+		}
 		skip := false
 		for _, name := range names {
+			if config.IsDoorPlaceholder(name) {
+				continue
+			}
 			if !present[name] {
 				skip = true
 				break
@@ -327,7 +352,7 @@ func buildArgv(command []string, values map[string]string, present map[string]bo
 		if skip {
 			continue
 		}
-		s, err := substitute(part, values)
+		s, err := substitute(part, filled)
 		if err != nil {
 			return nil, err
 		}

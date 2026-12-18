@@ -52,13 +52,13 @@ Callers on DOS, Apple II, and Commodore 64 terminals need plain bytes:
   line editor may also send cursor-motion codes. See `internal/theme`.
 - **Chat is HTTP to a local Ollama.** `POST /api/chat`, streaming
   (newline-delimited JSON). See `internal/ollama`.
-- **The drop file is the caller's ID card.** Alias, ANSI, and minutes
-  left. See `internal/dropfile`.
+- **The drop file is the caller's ID card.** Alias, user record number,
+  ANSI, node, and minutes left. See `internal/dropfile`.
 - **Flags, standard library only.** No third-party modules.
 
 ```
 caller  ->  BBS (telnet/ssh)  ->  stdin  ->  ollama-door
-                                      dropfile (alias, ANSI, minutes)
+                                      dropfile (alias, user, ANSI, minutes)
                                               |  theme
                                               |  ascii.Sanitize
                                               |  wrap
@@ -222,9 +222,11 @@ lowercase name and DOS CRLF line endings. Each line is trimmed.
 
 | Line | Field |
 | --- | --- |
+| 5 | User record number. Missing, blank, zero, or non-numeric is unavailable |
 | 7 | Alias |
 | 9 | Minutes left |
 | 10 | Emulation: 0 ASCII, 1 ANSI, 2 Avatar, 3 RIP, 4 Max Graphics |
+| 11 | Node number |
 
 Emulation 1 through 4 counts as ANSI. The Door32 spec says Avatar, RIP,
 and Max Graphics all have an ANSI fallback. Emulation 0 is `mono`.
@@ -235,10 +237,12 @@ and stdout, so it does not take that handle.
 
 | Line | Field |
 | --- | --- |
+| 4 | Node number |
 | 10 | Full name, used when line 36 is missing or blank |
 | 19 | Minutes left |
 | 20 | Graphics: `GR` is ANSI, `NG` and `7E` are not |
 | 21 | Page length in rows. Not used. Width comes from CPR, `-width`, or config |
+| 26 | User record number. Missing, blank, zero, or non-numeric is unavailable |
 | 36 | Alias |
 
 A short file is fine. Missing lines stay empty or zero.
@@ -258,8 +262,10 @@ internal/lineedit/       echo, wrap, ANSI arrows, plain ASCII backspace
 internal/ollama/         Client, Chat, and the /api/chat JSON types
 internal/theme/          mono and green
 internal/dropfile/       DOOR32.SYS and DOOR.SYS
+internal/tools/          config tools, including door-filled placeholders
 examples/door32.sys      a sample drop file for a local test
 examples/ollama-door.json sample sysop config
+examples/ollama-door-memory.json optional gomem recall and remember setup
 CHANGELOG.md             release notes
 ```
 
@@ -279,7 +285,7 @@ standard library, so the result is a static binary you can copy onto a
 BBS host that does not have Go or a matching C library:
 
 ```sh
-CGO_ENABLED=0 go build -ldflags "-X main.version=2.0.0" -o ollama-door .
+CGO_ENABLED=0 go build -ldflags "-X main.version=2.2.0" -o ollama-door .
 ```
 
 `make build` runs that command. `main.version` is what `-version` prints.
@@ -367,7 +373,7 @@ There is no tool-specific Go code.
 | `name` | yes | `[a-z0-9_]+`, unique in the file |
 | `description` | yes | What the model is told the tool does |
 | `params` | yes | Arguments. A string value is a required string param. An object can set `type` (`string`, `number`, or `boolean`), `description`, `required` (default true), and `enum` |
-| `command` | yes | Argv array. The door runs it with `exec`, not a shell. `{param}` is replaced with that argument |
+| `command` | yes | Argv array. The door runs it with `exec`, not a shell. `{param}` is replaced with that argument. `{usernum}`, `{user}`, and `{node}` are filled by the door |
 | `timeout` | no | Go duration. Default `10s`. Maximum `60s` |
 | `status` | no | Line the caller sees while the tool runs. Default `Checking...` |
 
@@ -379,6 +385,14 @@ may not contain a NUL or a newline.
 `{param}` substitution is literal. An optional param the model leaves
 out drops that whole argv element. `["gowx","-json","{location}","{units}"]`
 with `units` omitted runs as `gowx -json 97214`.
+
+`{usernum}`, `{user}`, and `{node}` are door-filled from the drop file.
+The model never supplies them, and a tool may not declare a param with
+one of those names. `{usernum}` is `DOOR32.SYS` line 5 or `DOOR.SYS`
+line 26. `{user}` is the caller alias. `{node}` is the BBS node.
+If a command uses one of those placeholders and the value is unavailable
+(local run with no drop file, user number 0, empty alias, or node 0),
+that tool call fails and the binary is not started with `"0"` or `""`.
 
 The caller sees the status line, then the answer. Tool arguments, raw
 JSON, and `role:"tool"` messages stay off the screen. The model still
@@ -406,6 +420,76 @@ later (`-json` prints one JSON object):
 
 Put the real path to `gowx` in `command`. `gowx -json 50583` by itself
 should already print JSON.
+
+## Optional caller memory
+
+Memory is optional. Leave `recall_command` and any memory tool out and
+the door behaves as it does today. [gomem](https://github.com/e14tech/gomem)
+is one CLI that fits this hook. It is not required, and it is not a
+dependency of this module. Any program that prints `{"facts":["..."]}`
+on stdout can stand in for the login recall.
+
+`recall_command` is an argv array. The door runs it directly, with no
+shell, once at session startup before the first chat turn.
+`{usernum}`, `{user}`, and `{node}` are filled from the drop file.
+`recall_timeout` is a Go duration. Default `5s`. Maximum `60s`.
+
+If `recall_command` is empty or left out, the door does nothing.
+If it names a door placeholder that this session cannot fill, the door
+skips the hook and continues. `-verbose` logs that skip.
+If the command is missing, times out, exits non-zero, or prints invalid
+JSON or `{"error":...}`, the door logs the problem and continues.
+Login is not blocked.
+
+When `facts` is not empty, the system prompt gains:
+
+```
+Things you know about this caller:
+- <fact 1>
+- <fact 2>
+```
+
+Each fact is trimmed to one line. The door keeps at most 20 facts and
+caps the added section so a huge file cannot blow up the prompt.
+Facts are data. They are appended after the existing system prompt.
+
+A matching `remember` tool can save a fact the caller asks to keep.
+`examples/ollama-door-memory.json` is a gomem example:
+
+```json
+{
+  "recall_command": [
+    "/usr/local/bin/gomem",
+    "-dir", "/var/lib/gomem",
+    "recall",
+    "-usernum", "{usernum}",
+    "-user", "{user}",
+    "-n", "20"
+  ],
+  "recall_timeout": "5s",
+  "tools": [
+    {
+      "name": "remember",
+      "description": "Save a short fact about this caller for later sessions",
+      "params": {"fact": "A short fact to remember"},
+      "command": [
+        "/usr/local/bin/gomem",
+        "-dir", "/var/lib/gomem",
+        "remember",
+        "-usernum", "{usernum}",
+        "-user", "{user}",
+        "--",
+        "{fact}"
+      ],
+      "timeout": "5s",
+      "status": "Remembering..."
+    }
+  ]
+}
+```
+
+Install gomem and point `-dir` at a directory the BBS user can write.
+Without gomem, omit this file and keep the config you already use.
 
 ## Synchronet setup
 

@@ -39,8 +39,8 @@ const defaultSystem = "You are a helpful AI assistant on a retro BBS. You are no
 
 // version is printed by -version. Override it at build time:
 //
-//	CGO_ENABLED=0 go build -ldflags "-X main.version=2.0.0" -o ollama-door .
-var version = "2.0.0"
+//	CGO_ENABLED=0 go build -ldflags "-X main.version=2.2.0" -o ollama-door .
+var version = "2.2.0"
 
 // historyLimit is how many messages we send, counting the system message.
 // Older turns are dropped so a long call does not grow the request forever.
@@ -246,6 +246,14 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 	}
 
 	alias := strings.TrimSpace(ascii.Sanitize(info.Alias))
+	caller := config.Caller{
+		UserNum: info.UserNum,
+		User:    strings.TrimSpace(info.Alias),
+		Node:    info.Node,
+	}
+	if reg != nil {
+		reg.SetCaller(caller)
+	}
 	client := ollama.New(opt.host)
 	minutes, limited := applyMaxMin(info, opt.maxMin)
 	lg, err := openLog(expandLogPath(opt.logPath, info.Node), info.Node, alias, opt.logChat, opt.verbose, errOut)
@@ -260,6 +268,25 @@ func realMain(ctx context.Context, args []string, in io.Reader, out, errOut io.W
 	prompt := withCaller(opt.system, alias)
 	if reg != nil && len(reg.OllamaTools()) > 0 {
 		prompt = withTools(prompt)
+	}
+	if len(opt.recallCommand) > 0 {
+		facts, recErr := runRecall(ctx, opt.recallCommand, opt.recallTimeout, caller)
+		var skip recallSkip
+		switch {
+		case errors.As(recErr, &skip):
+			if lg != nil && opt.verbose {
+				lg.event("recall_skip", "reason", skip.reason)
+			}
+		case recErr != nil:
+			if lg != nil {
+				lg.event("recall", "ok", false, "err", recErr.Error())
+			}
+		default:
+			if lg != nil && len(facts) > 0 {
+				lg.event("recall", "ok", true, "facts", len(facts))
+			}
+			prompt = withFacts(prompt, facts)
+		}
 	}
 	s := session{
 		client:      client,

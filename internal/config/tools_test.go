@@ -69,6 +69,14 @@ func TestToolsValidation(t *testing.T) {
 		{name: "bad param name", body: `{"tools":[{"name":"t","params":{"Zip":"z"},"command":["/bin/true"]}]}`, wantErr: "param"},
 		{name: "bad type", body: `{"tools":[{"name":"t","params":{"n":{"type":"array"}},"command":["/bin/true"]}]}`, wantErr: "type must be"},
 		{name: "bad enum", body: `{"tools":[{"name":"t","params":{"n":{"type":"number","enum":["x"]}},"command":["/bin/true"]}]}`, wantErr: "enum"},
+		{
+			name:    "door placeholders",
+			body:    `{"tools":[{"name":"remember","params":{"fact":"text"},"command":["/bin/echo","{usernum}","{user}","{node}","{fact}"]}]}`,
+			timeout: DefaultToolTimeout,
+		},
+		{name: "reserved usernum", body: `{"tools":[{"name":"t","params":{"usernum":"n"},"command":["/bin/echo","{usernum}"]}]}`, wantErr: "reserved"},
+		{name: "reserved user", body: `{"tools":[{"name":"t","params":{"user":"n"},"command":["/bin/true"]}]}`, wantErr: "reserved"},
+		{name: "reserved node", body: `{"tools":[{"name":"t","params":{"node":"n"},"command":["/bin/true"]}]}`, wantErr: "reserved"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,6 +99,9 @@ func TestToolsValidation(t *testing.T) {
 				if cfg.Tools != nil || cfg.Model == nil || *cfg.Model != "m" {
 					t.Fatalf("cfg %+v", cfg)
 				}
+				return
+			}
+			if len(cfg.Tools) == 0 {
 				return
 			}
 			d, err := cfg.Tools[0].Duration()

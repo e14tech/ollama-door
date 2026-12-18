@@ -212,6 +212,61 @@ func TestOptionalAndTypedArgs(t *testing.T) {
 	}
 }
 
+func TestDoorPlaceholders(t *testing.T) {
+	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+	t.Setenv("HELPER_MODE", "args")
+	reg, err := Build([]config.Tool{{
+		Name: "remember",
+		Params: config.Params{
+			"fact": {Type: "string", Description: "fact", Required: true},
+		},
+		Command: []string{os.Args[0], "-test.run=^TestHelperProcess$", "--", "{usernum}", "{user}", "{node}", "{fact}"},
+		Timeout: "2s",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetCaller(config.Caller{UserNum: 7, User: "Josh", Node: 2})
+	tool, _ := reg.Get("remember")
+	raw, err := tool.Run(context.Background(), map[string]any{
+		"fact":    "likes coffee",
+		"usernum": "999",
+	})
+	var fail *Failure
+	if !errors.As(err, &fail) || fail.Reason != "bad_args" {
+		t.Fatalf("model must not supply usernum: %v", err)
+	}
+
+	raw, err = tool.Run(context.Background(), map[string]any{"fact": "likes coffee"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var argv []string
+	if err := json.Unmarshal(raw, &argv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(argv, "|") != "7|Josh|2|likes coffee" {
+		t.Fatalf("argv %#v", argv)
+	}
+
+	missing := []config.Caller{
+		{},
+		{UserNum: 0, User: "Josh", Node: 2},
+		{UserNum: 7, User: "", Node: 2},
+		{UserNum: 7, User: "Josh", Node: 0},
+	}
+	for _, caller := range missing {
+		reg.SetCaller(caller)
+		_, err = tool.Run(context.Background(), map[string]any{"fact": "likes coffee"})
+		if !errors.As(err, &fail) || fail.Reason != "bad_args" {
+			t.Fatalf("caller %+v: %v", caller, err)
+		}
+		if strings.Contains(err.Error(), "HELPER") {
+			t.Fatalf("ran the binary: %v", err)
+		}
+	}
+}
+
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
