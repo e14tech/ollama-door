@@ -57,6 +57,17 @@ func TestLoadThink(t *testing.T) {
 	}
 }
 
+func TestShippedExamplesStillLoad(t *testing.T) {
+	for _, name := range []string{
+		filepath.Join("..", "..", "examples", "ollama-door.json"),
+		filepath.Join("..", "..", "examples", "ollama-door-tools.json"),
+	} {
+		if _, err := Load(name); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestLoadUnknownKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.json")

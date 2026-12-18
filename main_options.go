@@ -26,19 +26,23 @@ type options struct {
 	echo     string
 	maxInput int
 	think    bool
+	// recallCommand is the optional login hook. Empty means off.
+	recallCommand []string
+	recallTimeout time.Duration
 }
 
 func defaultOptions() options {
 	return options{
-		host:     "http://localhost:11434",
-		system:   defaultSystem,
-		theme:    "mono",
-		width:    80,
-		idle:     5 * time.Minute,
-		timeout:  60 * time.Second,
-		echo:     "auto",
-		maxInput: lineedit.DefaultMax,
-		think:    true,
+		host:          "http://localhost:11434",
+		system:        defaultSystem,
+		theme:         "mono",
+		width:         80,
+		idle:          5 * time.Minute,
+		timeout:       60 * time.Second,
+		echo:          "auto",
+		maxInput:      lineedit.DefaultMax,
+		think:         true,
+		recallTimeout: config.DefaultRecallTimeout,
 	}
 }
 
@@ -122,6 +126,14 @@ func applyConfig(o options, file config.File) (options, bool, error) {
 	if file.Think != nil {
 		o.think = *file.Think
 	}
+	if len(file.RecallCommand) > 0 {
+		o.recallCommand = append([]string(nil), file.RecallCommand...)
+	}
+	d, err := file.RecallDuration()
+	if err != nil {
+		return o, false, err
+	}
+	o.recallTimeout = d
 	return o, themeSet, nil
 }
 

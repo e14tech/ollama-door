@@ -1,6 +1,6 @@
 // Package dropfile reads the small text file a BBS writes before it
-// starts a door. The door learns the caller's name, whether the terminal
-// can do ANSI, and how many minutes are left.
+// starts a door. The door learns the caller's name, user record number,
+// whether the terminal can do ANSI, and how many minutes are left.
 package dropfile
 
 import (
@@ -24,6 +24,10 @@ type Info struct {
 	// Node is the BBS node number. 0 means the file did not say.
 	// DOOR32.SYS line 11, DOOR.SYS line 4.
 	Node int
+	// UserNum is the BBS user record number. 0 means unavailable:
+	// the line was missing, blank, zero, negative, or not a number.
+	// DOOR32.SYS line 5, DOOR.SYS line 26.
+	UserNum int
 }
 
 // Parse reads a DOOR32.SYS or DOOR.SYS file. The format comes from the
@@ -94,6 +98,7 @@ func parseMinutes(s string) (n int, ok bool) {
 // Lines this door uses (1-based):
 //
 //	2   comm or socket handle (an OS handle, not the caller's name)
+//	5   user record number
 //	7   handle / alias
 //	9   minutes left
 //	10  emulation: 0 ASCII, 1 ANSI, 2 Avatar, 3 RIP, 4 Max Graphics
@@ -117,6 +122,7 @@ func parseDoor32(lines []string) Info {
 		MinutesLeft: mins,
 		HasLimit:    has,
 		Node:        parseNode(field(lines, 11)),
+		UserNum:     parseUserNum(field(lines, 5)),
 	}
 }
 
@@ -133,6 +139,7 @@ func parseDoor32(lines []string) Info {
 //	19  minutes remaining this call
 //	20  graphics mode: GR, NG, or 7E
 //	21  page length in rows. This door does not use it. Column width comes from a CPR probe, -width, or the config file.
+//	26  user record number
 //	36  alias / handle
 //
 // Line 20 is the graphics mode. GR means the caller can do ANSI.
@@ -153,6 +160,7 @@ func parseDoorSys(lines []string) Info {
 		MinutesLeft: mins,
 		HasLimit:    has,
 		Node:        parseNode(field(lines, 4)),
+		UserNum:     parseUserNum(field(lines, 26)),
 	}
 }
 
@@ -163,6 +171,17 @@ func parseNode(s string) int {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// parseUserNum reads a BBS user record number.
+// Missing, blank, zero, negative, and non-numeric values are 0,
+// which means the number is unavailable.
+func parseUserNum(s string) int {
+	n := parseNode(s)
+	if n <= 0 {
 		return 0
 	}
 	return n

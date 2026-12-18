@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,6 +33,51 @@ type File struct {
 	// Tools is nil when the key is left out. The door then behaves as
 	// it does today. An empty array means the sysop listed no tools.
 	Tools []Tool `json:"tools,omitempty"`
+	// RecallCommand is an optional argv run once at session startup.
+	// Empty or omitted means the door does not recall caller facts.
+	RecallCommand []string `json:"recall_command,omitempty"`
+	// RecallTimeout is an optional Go duration for recall_command.
+	// Empty means DefaultRecallTimeout.
+	RecallTimeout *string `json:"recall_timeout,omitempty"`
+}
+
+// Caller is the drop-file identity the door fills into {usernum},
+// {user}, and {node}. The model never supplies these values.
+type Caller struct {
+	UserNum int
+	User    string
+	Node    int
+}
+
+// Value returns the door-filled string for a reserved placeholder.
+// ok is false when that value is unavailable.
+func (c Caller) Value(name string) (string, bool) {
+	switch name {
+	case "usernum":
+		if c.UserNum > 0 {
+			return strconv.Itoa(c.UserNum), true
+		}
+	case "user":
+		user := strings.TrimSpace(c.User)
+		if user != "" {
+			return user, true
+		}
+	case "node":
+		if c.Node > 0 {
+			return strconv.Itoa(c.Node), true
+		}
+	}
+	return "", false
+}
+
+// IsDoorPlaceholder reports whether name is filled by the door.
+func IsDoorPlaceholder(name string) bool {
+	switch name {
+	case "usernum", "user", "node":
+		return true
+	default:
+		return false
+	}
 }
 
 // Tool is one command the model may call. The definition lives only in
@@ -103,6 +149,10 @@ const (
 	DefaultToolTimeout = 10 * time.Second
 	// MaxToolTimeout is the longest a tool may run.
 	MaxToolTimeout = 60 * time.Second
+	// DefaultRecallTimeout is used when recall_command omits recall_timeout.
+	DefaultRecallTimeout = 5 * time.Second
+	// MaxRecallTimeout is the longest the login recall hook may run.
+	MaxRecallTimeout = 60 * time.Second
 )
 
 // toolName is the allowed shape of a tool name and a param name.
@@ -124,6 +174,9 @@ func Load(path string) (File, error) {
 		return File{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if err := ValidateTools(cfg.Tools); err != nil {
+		return File{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := cfg.ValidateRecall(); err != nil {
 		return File{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return cfg, nil
@@ -160,6 +213,9 @@ func (f File) validateTools() error {
 		for name, param := range t.Params {
 			if !toolName.MatchString(name) {
 				return fmt.Errorf("tool %q: param %q must match [a-z0-9_]+", t.Name, name)
+			}
+			if IsDoorPlaceholder(name) {
+				return fmt.Errorf("tool %q: param %q is reserved for the door", t.Name, name)
 			}
 			if err := param.validate(t.Name, name); err != nil {
 				return err
@@ -220,7 +276,8 @@ func enumTypeOK(typ string, item any) bool {
 	}
 }
 
-// checkPlaceholders requires every {name} in arg to be a declared param.
+// checkPlaceholders requires every {name} in arg to be a declared param
+// or a built-in door placeholder ({usernum}, {user}, {node}).
 // An optional param may be left out at run time. Its argv element is then dropped.
 func checkPlaceholders(t Tool, arg string) error {
 	for i := 0; i < len(arg); i++ {
@@ -235,8 +292,79 @@ func checkPlaceholders(t Tool, arg string) error {
 		if !toolName.MatchString(name) {
 			return fmt.Errorf("tool %q: bad placeholder {%s}", t.Name, name)
 		}
+		if IsDoorPlaceholder(name) {
+			i += rel
+			continue
+		}
 		if _, ok := t.Params[name]; !ok {
 			return fmt.Errorf("tool %q: {%s} is not a param", t.Name, name)
+		}
+		i += rel
+	}
+	return nil
+}
+
+// ValidateRecall checks the optional login recall hook.
+// An empty command is valid and means the hook is off.
+func (f File) ValidateRecall() error {
+	if len(f.RecallCommand) == 0 {
+		if f.RecallTimeout != nil {
+			if _, err := parseRecallTimeout(*f.RecallTimeout); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, arg := range f.RecallCommand {
+		if arg == "" {
+			return fmt.Errorf("recall_command has an empty argument")
+		}
+		if err := checkRecallPlaceholders(arg); err != nil {
+			return err
+		}
+	}
+	if f.RecallTimeout != nil {
+		if _, err := parseRecallTimeout(*f.RecallTimeout); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecallDuration is the timeout for recall_command.
+func (f File) RecallDuration() (time.Duration, error) {
+	if f.RecallTimeout == nil || strings.TrimSpace(*f.RecallTimeout) == "" {
+		return DefaultRecallTimeout, nil
+	}
+	return parseRecallTimeout(*f.RecallTimeout)
+}
+
+func parseRecallTimeout(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil {
+		return 0, fmt.Errorf("recall_timeout: %w", err)
+	}
+	if d <= 0 || d > MaxRecallTimeout {
+		return 0, fmt.Errorf("recall_timeout %s must be > 0 and <= %s", d, MaxRecallTimeout)
+	}
+	return d, nil
+}
+
+func checkRecallPlaceholders(arg string) error {
+	for i := 0; i < len(arg); i++ {
+		if arg[i] != '{' {
+			continue
+		}
+		rel := strings.IndexByte(arg[i:], '}')
+		if rel < 0 {
+			return fmt.Errorf("recall_command: unclosed placeholder in %q", arg)
+		}
+		name := arg[i+1 : i+rel]
+		if !toolName.MatchString(name) {
+			return fmt.Errorf("recall_command: bad placeholder {%s}", name)
+		}
+		if !IsDoorPlaceholder(name) {
+			return fmt.Errorf("recall_command: {%s} is not a door placeholder", name)
 		}
 		i += rel
 	}

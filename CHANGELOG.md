@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 (2026-12-18)
 
+- Optional per-caller memory. `recall_command` runs once at login, and a tool command may use door-filled `{usernum}`, `{user}`, and `{node}`. Existing configs with neither keep working unchanged. `gomem` is an example CLI, not a dependency.
+- `DOOR32.SYS` line 5 and `DOOR.SYS` line 26 supply the BBS user record number. Missing, blank, zero, or non-numeric values stay unavailable.
+- The model cannot declare or send `usernum`, `user`, or `node`. If a tool needs one of those values and the drop file did not provide it, that tool call fails without starting the binary.
+- A missing recall binary, timeout, non-zero exit, or bad JSON is logged and the chat session continues. Empty facts leave the system prompt alone. Non-empty facts are appended as `Things you know about this caller:`.
 - BBS sessions on the green theme probe the terminal once with an ANSI Cursor Position Report before the chat loop. A reply with at least 20 columns turns on ANSI mode and uses that width. No reply within about 500 ms falls back to plain ASCII and the configured width.
 - Width precedence is an explicit `-width` flag, then a detected CPR size in ANSI mode, then the config `"width"` field, then 80.
 - The door wraps echoed input itself and ends each full row with CRLF, using the same one-column-short rule as AI replies, so a terminal autowrap plus CRLF cannot insert a blank line.

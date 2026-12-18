@@ -1,0 +1,42 @@
+{
+  "host": "http://127.0.0.1:11434",
+  "model": "llama3.2",
+  "theme": "green",
+  "width": 80,
+  "idle": "5m",
+  "timeout": "60s",
+  "maxmin": 30,
+  "log": "ollama-door-%n.log",
+  "logchat": false,
+  "verbose": false,
+  "echo": "auto",
+  "maxinput": 500,
+  "think": true,
+  "recall_command": [
+    "/usr/local/bin/gomem",
+    "-dir", "/var/lib/gomem",
+    "recall",
+    "-usernum", "{usernum}",
+    "-user", "{user}",
+    "-n", "20"
+  ],
+  "recall_timeout": "5s",
+  "tools": [
+    {
+      "name": "remember",
+      "description": "Save a short fact about this caller for later sessions",
+      "params": {"fact": "A short fact to remember"},
+      "command": [
+        "/usr/local/bin/gomem",
+        "-dir", "/var/lib/gomem",
+        "remember",
+        "-usernum", "{usernum}",
+        "-user", "{user}",
+        "--",
+        "{fact}"
+      ],
+      "timeout": "5s",
+      "status": "Remembering..."
+    }
+  ]
+}

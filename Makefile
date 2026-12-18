@@ -1,5 +1,5 @@
 # Build a static ollama-door. VERSION is baked in with -ldflags.
-VERSION ?= 2.0.0
+VERSION ?= 2.2.0
 
 .PHONY: build test fmt
 

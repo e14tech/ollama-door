@@ -41,8 +41,9 @@ type OllamaFn struct {
 
 // Registry is the set of tools from one config file.
 type Registry struct {
-	list []Tool
-	by   map[string]Tool
+	list   []Tool
+	by     map[string]Tool
+	caller config.Caller
 }
 
 // Build checks defs and keeps them in file order.
@@ -61,6 +62,20 @@ func Build(defs []config.Tool) (*Registry, error) {
 		r.by[tool.Name()] = tool
 	}
 	return r, nil
+}
+
+// SetCaller stores the drop-file identity used for {usernum}, {user},
+// and {node}. The model cannot supply or override those values.
+func (r *Registry) SetCaller(c config.Caller) {
+	if r == nil {
+		return
+	}
+	r.caller = c
+	for _, tool := range r.list {
+		if cmd, ok := tool.(*commandTool); ok {
+			cmd.caller = c
+		}
+	}
 }
 
 // Get returns the tool with that name.
@@ -100,6 +115,7 @@ type commandTool struct {
 	command     []string
 	timeout     time.Duration
 	schema      json.RawMessage
+	caller      config.Caller
 }
 
 func newCommand(def config.Tool) (*commandTool, error) {
